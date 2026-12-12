@@ -31,6 +31,12 @@ jobs:
           if [ ! -f settings.gradle.kts ]; then cd "$(dirname "$(find . -name settings.gradle.kts | head -n1)")"; fi
           echo "PROJ=$(pwd)" >> "$GITHUB_ENV"
 
+      - name: Apply canonical Fluid design
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --retry 2 "https://raw.githubusercontent.com/mdo-video/KelvinMeter/016ad5e438bdf5dde4aaf1894fbc0659b2868001/design-system/FluidViews.kt" -o /tmp/FluidViews.kt
+          cmp /tmp/FluidViews.kt design-system/FluidViews.kt
+          python3 tools/apply_fluid.py "$PROJ"
       - name: Compila APK
         working-directory: ${{ env.PROJ }}
         run: gradle assembleRelease --no-daemon
