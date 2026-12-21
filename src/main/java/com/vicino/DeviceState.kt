@@ -12,6 +12,17 @@ internal object DeviceState {
         else -> "Ricerca ferma"
     }
 
+    // Recognize only the public frame header, never infer an owner from signal strength.
+    fun hubFrame(payload: ByteArray?): Boolean {
+        if (payload == null || payload.size !in listOf(21,22,33,34)) return false
+        return payload[0].toInt() in 0x40..0x41
+    }
+
+    fun battery(bytes: ByteArray?): Int? =
+        bytes?.singleOrNull()?.toInt()?.takeIf { it in 0..100 }
+
+    fun probeable(saved: Boolean, le: Boolean, hub: Boolean) = saved && (le || hub)
+
     fun validSignal(value: Int) = value in -127..-1
 
     fun category(name: String?, fallback: String): String {

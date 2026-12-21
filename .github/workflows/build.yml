@@ -62,5 +62,5 @@ jobs:
           gh release create "v1.${{ github.run_number }}" Vicino.apk \
             --target "${{ github.sha }}" \
             --title "Vicino 1.${{ github.run_number }}" \
-            --notes "Ricerca diretta BLE su richiesta, categorie, nomi personali e ultimo segnale per gli accessori." \
+            --notes "Rilevamento dei segnali Find Hub e verifica collettiva di segnale e batterie BLE. Consenti la posizione precisa durante la scansione." \
             --latest

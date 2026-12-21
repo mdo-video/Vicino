@@ -31,4 +31,23 @@ class DeviceStateTest {
         assertEquals("12 s fa",DeviceState.age(12000L))
         assertEquals("2 min fa",DeviceState.age(120000L))
     }
+    @Test fun allFindHubFrameSizesWithAndWithoutFlags() {
+        for (size in listOf(21,22,33,34)) for (type in listOf(0x40,0x41)) {
+            val packet = ByteArray(size)
+            packet[0] = type.toByte()
+            assertTrue(DeviceState.hubFrame(packet))
+        }
+        for (size in listOf(0,1,20,23,32,35)) assertFalse(DeviceState.hubFrame(ByteArray(size){0x40}))
+        assertFalse(DeviceState.hubFrame(ByteArray(21){0x10}))
+        assertFalse(DeviceState.hubFrame(null))
+    }
+    @Test fun batteryAndProbeRules() {
+        assertTrue(DeviceState.probeable(true,true,false))
+        assertTrue(DeviceState.probeable(true,false,true))
+        assertFalse(DeviceState.probeable(false,true,true))
+        assertFalse(DeviceState.probeable(true,false,false))
+        for (n in 0..255) assertEquals(n.takeIf { it <= 100 },DeviceState.battery(byteArrayOf(n.toByte())))
+        assertNull(DeviceState.battery(null))
+        assertNull(DeviceState.battery(byteArrayOf(15,35)))
+    }
 }

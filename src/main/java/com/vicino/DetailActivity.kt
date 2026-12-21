@@ -36,6 +36,7 @@ class DetailActivity : AppCompatActivity() {
     private lateinit var signal: SignalView
     private lateinit var rssiText: TextView
     private lateinit var batPill: TextView
+    private lateinit var retry: MaterialButton
     private lateinit var batBody: TextView
     private lateinit var numSpring: SpringFloat
     private lateinit var heatSpring: SpringFloat
@@ -261,6 +262,17 @@ class DetailActivity : AppCompatActivity() {
         bat.addView(batRow)
         batBody = body("", col.onVariant).apply { setPadding(0, dp(8), 0, 0) }
         bat.addView(batBody)
+        retry = MaterialButton(this,null,MR.attr.materialButtonOutlinedStyle).apply {
+            isAllCaps = false
+            text = "Aggiorna batteria"
+            cornerRadius = dp(24)
+            setOnClickListener {
+                if (direct.running) direct.close()
+                ScanHub.requestBattery(addr,true)
+                update()
+            }
+        }
+        bat.addView(retry)
         val batCard = card(bat)
         root.addView(batCard)
         root.addView(findHubButton())
@@ -400,40 +412,42 @@ class DetailActivity : AppCompatActivity() {
 
     private fun updateBattery(d: Dev?, live: Boolean) {
         val b = d?.battery
-        val texts: Pair<String, String> = when {
-            b != null && live -> Pair("$b%", "Livello comunicato dal dispositivo.")
-            b != null -> Pair("$b%", "Ultimo valore letto dal dispositivo.")
-            d == null -> Pair("—", "Cerco il dispositivo…")
-            d.batteryState == 1 -> Pair("Leggo…", "Mi collego un attimo al dispositivo per leggere la batteria.")
-            d.batteryState == 3 -> Pair(
-                "Non disponibile",
-                if (d.saved) {
-                    "Questo dispositivo non comunica la batteria in questo modo. Collegalo al telefono: se la supporta, comparirà qui."
-                } else {
-                    "Questo dispositivo non comunica la batteria. Se è un accessorio, associalo al telefono e riprova."
-                }
-            )
-            live -> Pair("—", "Provo a leggere la batteria…")
-            else -> Pair("—", "Avvicinati al dispositivo per provare a leggere la batteria.")
+        retry.visibility = if (d?.probeable == true && ScanHub.btOn()) View.VISIBLE else View.GONE
+        retry.isEnabled = !ScanHub.checking && d?.batteryState != 1
+        batPill.text = when {
+            d?.batteryState == 1 -> "Lettura…"
+            b != null -> "$b%"
+            else -> "—"
         }
-        batPill.text = texts.first
-        batBody.text = texts.second
-        if (!direct.running && live && d != null && b == null) ScanHub.requestBattery(d.address)
+        val last = if (d != null && b != null) "Ultima lettura · ${d.batterySource} · ${DeviceState.age(SystemClock.elapsedRealtime()-d.batteryAt)}" else ""
+        val note = when {
+            d == null -> "Segnale non più disponibile"
+            d.batteryState == 1 -> "Verifica in corso"
+            d.batteryState == 3 -> d.batteryIssue + ". Per i tag controlla anche Find Hub."
+            b != null -> ""
+            d.hub -> "Il livello mostrato da Google può essere disponibile solo in Find Hub."
+            d.probeable -> "Verifica il servizio batteria Bluetooth LE."
+            else -> "Livello non comunicato ad Android"
+        }
+        batBody.text = listOf(last,note).filter { it.isNotBlank() }.joinToString("\n")
+        if (!direct.running && d != null && (live || d.connected) && !ScanHub.checking)
+            ScanHub.requestBattery(d.address)
     }
 
     private fun update() {
         if (!::numSpring.isInitialized) return
         val d = ScanHub.devices[addr]
-        val nm = d?.displayName
+        val nm = if (d?.hub == true && !d.saved) "Segnale Find Hub" else d?.displayName
         titleView.text = if (!nm.isNullOrBlank()) nm else "Dispositivo ${addr.takeLast(5)}"
         val state = when {
+            d?.hub == true && !d.saved -> "Identità non confermata"
             d?.connected == true && d.saved -> "Associato · Connesso"
             d?.connected == true -> "Connesso"
             d?.saved == true -> "Associato"
             else -> "Non associato"
         }
         sub.text = "${d?.category ?: "Bluetooth"} · $state · ${addr.takeLast(5)}"
-        val canSearch = d?.saved == true && d.lowEnergy && ScanHub.btOn()
+        val canSearch = d?.probeable == true && ScanHub.btOn() && !ScanHub.checking && d.batteryState != 1
         if (!canSearch && direct.running) direct.close()
         directButton.visibility = if (canSearch) View.VISIBLE else View.GONE
         directButton.text = if (direct.running) "Ferma ricerca diretta" else "Cerca segnale diretto"
@@ -443,6 +457,7 @@ class DetailActivity : AppCompatActivity() {
             else "Nessuna misura in questa sessione"
         val hint = when {
             direct.message.isNotEmpty() -> direct.message
+            d?.hub == true && !d.saved -> "Segnale anonimo. Per sapere di quale accessorio si tratta, usa Find Hub."
             d?.inRange == true -> "Distanza indicativa. Segui le variazioni del segnale."
             canSearch -> "La ricerca diretta prova a leggere il segnale Bluetooth LE di questo accessorio."
             d?.connected == true -> "La connessione da sola non indica la distanza."

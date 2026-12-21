@@ -34,6 +34,8 @@ sealed class Row {
         val hasPerm: Boolean,
         val error: String?,
         val hideUnnamed: Boolean,
+        val checking: Boolean,
+        val report: String,
         val found: Int
     ) : Row() {
         override val key: String get() = "hero"
@@ -48,6 +50,7 @@ sealed class Row {
         val name: String,
         val category: String,
         val recent: String?,
+        val battery: String?,
         val connected: Boolean,
         val scanning: Boolean,
         val inRange: Boolean,
@@ -70,6 +73,7 @@ object RowDiff : DiffUtil.ItemCallback<Row>() {
 }
 
 interface RowHost {
+    fun onCheck()
     fun onMain()
     fun onFilter(hideUnnamed: Boolean)
     fun onOpen(address: String)
@@ -81,6 +85,8 @@ class HeroVH(
     val pill: TextView,
     val radar: RadarView,
     val button: MaterialButton,
+    val check: MaterialButton,
+    val summary: TextView,
     val filter: MaterialSwitch
 ) : RecyclerView.ViewHolder(root) {
     var suppress = false
@@ -222,6 +228,17 @@ class DeviceAdapter(
         val filter = MaterialSwitch(ctx)
         filterRow.addView(filter)
         inner.addView(filterRow)
+        val check = MaterialButton(ctx, null, MR.attr.materialButtonOutlinedStyle).apply {
+            isAllCaps = false
+            cornerRadius = ctx.dp(24)
+            setOnClickListener { host.onCheck() }
+        }
+        val summary = TextView(ctx).apply {
+            setTextColor(col.onVariant)
+            setPadding(ctx.dp(6),0,ctx.dp(6),ctx.dp(6))
+        }
+        inner.addView(check)
+        inner.addView(summary)
         inner.addView(ctx.findHubButton())
 
         val card = MaterialCardView(ctx).apply {
@@ -235,7 +252,7 @@ class DeviceAdapter(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
-        val h = HeroVH(root, card, pill, radar, button, filter)
+        val h = HeroVH(root, card, pill, radar, button, check, summary, filter)
         button.setOnClickListener { host.onMain() }
         filter.setOnCheckedChangeListener { _, on ->
             if (!h.suppress) host.onFilter(on)
@@ -283,7 +300,7 @@ class DeviceAdapter(
         val sub = TextView(ctx).apply {
             setTextAppearance(MR.style.TextAppearance_Material3_BodyMedium)
             setTextColor(col.onVariant)
-            maxLines = 2
+            maxLines = 4
         }
         texts.addView(name)
         texts.addView(sub)
@@ -317,15 +334,19 @@ class DeviceAdapter(
 
     private fun bindHero(h: HeroVH, r: Row.Hero) {
         val pillText = when {
-            !r.hasPerm -> "Serve il permesso Bluetooth"
+            !r.hasPerm -> "Permessi di ricerca necessari"
             !r.btOn -> "Bluetooth spento"
             r.error != null -> r.error
-            r.scanning -> "● Ricerca in corso · ${r.found} vicini"
+            r.scanning -> "● Ricerca · ${r.found} segnali e connessioni"
             else -> "Ricerca ferma"
         }
+        h.check.text = if (r.checking) "Interrompi verifica" else "Verifica segnale e batterie"
+        h.check.visibility = if (r.scanning || r.checking) View.VISIBLE else View.GONE
+        h.summary.text = r.report
+        h.summary.visibility = if (r.report.isEmpty()) View.GONE else View.VISIBLE
         h.pill.text = pillText
         val btn = when {
-            !r.hasPerm -> "Consenti il Bluetooth"
+            !r.hasPerm -> "Abilita ricerca Bluetooth"
             !r.btOn -> "Accendi il Bluetooth"
             r.enabled -> "Ferma la ricerca"
             else -> "Cerca dispositivi"
@@ -351,6 +372,7 @@ class DeviceAdapter(
             !r.inRange && r.recent != null -> "${r.category} · Ultimo segnale ${r.recent}"
             else -> "${r.category} · $status"
         }
+        if (r.battery != null) h.sub.append("\n" + r.battery)
         h.sub.setTextColor(if (r.connected) col.primary else col.onVariant)
         val letter = r.name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "•"
         h.avatar.text = letter
@@ -369,11 +391,43 @@ class MainActivity : AppCompatActivity(), RowHost {
     private var hideUnnamed = true
     private val listener: () -> Unit = { rebuild() }
 
+    private var returningFromSettings = false
+    private val locationLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        if (ScanHub.hasScanPerm()) ScanHub.enable(true)
+        else android.widget.Toast.makeText(this, "Scansione sospesa. Per i tag serve la posizione precisa.", android.widget.Toast.LENGTH_LONG).show()
+        rebuild()
+    }
+
+    private fun permissions() {
+        val bt = ScanHub.requiredPermissions().filter { it.startsWith("android.permission.BLUETOOTH") }
+        if (bt.any { checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+            permLauncher.launch(bt.toTypedArray())
+        } else if (!ScanHub.hasLocation()) {
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("Scansione dei tracker")
+                .setMessage("Android può filtrare i segnali dei tag. Per cercarli Vicino richiede la posizione precisa durante l’uso. Non legge le coordinate GPS e non invia la scansione a server.")
+                .setNegativeButton("Più tardi", null)
+                .setPositiveButton("Continua") { _, _ ->
+                    if (getPreferences(0).getBoolean("askedFine",false) &&
+                        !shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_FINE_LOCATION)) {
+                        returningFromSettings = true
+                        startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:$packageName")))
+                    } else {
+                        getPreferences(0).edit().putBoolean("askedFine",true).apply()
+                        locationLauncher.launch(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION))
+                    }
+                }.show()
+        }
+    }
+
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         if (ScanHub.hasScanPerm()) ScanHub.enable(true)
         ScanHub.reconcile()
+        if (!ScanHub.hasLocation() && ScanHub.requiredPermissions().filter { it.contains("BLUETOOTH") }.all { checkSelfPermission(it) == 0 }) permissions()
         rebuild()
     }
 
@@ -406,13 +460,15 @@ class MainActivity : AppCompatActivity(), RowHost {
 
         if (savedInstanceState == null) {
             if (ScanHub.hasScanPerm()) ScanHub.enable(true)
-            else permLauncher.launch(ScanHub.requiredPermissions())
+            else permissions()
         }
     }
 
     override fun onStart() {
         super.onStart()
         ScanHub.attach()
+        if (returningFromSettings && ScanHub.hasScanPerm()) ScanHub.enable(true)
+        returningFromSettings = false
         ScanHub.addListener(listener)
         rebuild()
     }
@@ -425,9 +481,19 @@ class MainActivity : AppCompatActivity(), RowHost {
 
     // ---------- RowHost ----------
 
+    override fun onCheck() {
+        if (ScanHub.checking) { ScanHub.cancelChecks(); return }
+        val count = ScanHub.devices.values.count { it.probeable }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Verifica accessori BLE · $count")
+            .setMessage("Vicino proverà a contattare uno alla volta gli accessori Bluetooth LE già associati, anche senza segnale recente. Fino a 10 secondi ciascuno. Nessuna modifica alle associazioni. Find Hub può avere dati aggiuntivi.")
+            .setNegativeButton("Annulla", null)
+            .setPositiveButton("Verifica") { _, _ -> ScanHub.checkAll() }.show()
+    }
+
     override fun onMain() {
         when {
-            !ScanHub.hasScanPerm() -> permLauncher.launch(ScanHub.requiredPermissions())
+            !ScanHub.hasScanPerm() -> permissions()
             !ScanHub.btOn() -> btLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
             ScanHub.enabled -> ScanHub.enable(false)
             else -> ScanHub.enable(true)
@@ -449,6 +515,7 @@ class MainActivity : AppCompatActivity(), RowHost {
     private fun nameOf(d: Dev): String {
         val n = d.displayName
         val suffix = d.address.takeLast(5)
+        if (d.hub && !d.saved) return "Segnale Find Hub · $suffix"
         if (n.isNullOrBlank()) return "Dispositivo $suffix"
         return if (d.saved && ScanHub.devices.values.any { it !== d && it.saved && it.displayName.equals(n,true) }) "$suffix · $n" else n
     }
@@ -458,7 +525,13 @@ class MainActivity : AppCompatActivity(), RowHost {
             Row.Item(
                 address = d.address,
                 name = nameOf(d),
-                category = d.category,
+                category = if (d.hub) "Find Hub" else d.category,
+                battery = when {
+                    d.batteryState == 1 -> "Lettura batteria…"
+                    d.battery != null -> "Batteria ${d.battery}% · ${DeviceState.age(android.os.SystemClock.elapsedRealtime()-d.batteryAt)}"
+                    d.batteryState == 3 -> "Batteria non leggibile"
+                    else -> null
+                },
                 recent = if (!d.inRange && d.lastSignal > 0) DeviceState.age(android.os.SystemClock.elapsedRealtime() - d.lastSignal) else null,
                 connected = d.connected,
                 scanning = ScanHub.scanning,
@@ -478,8 +551,9 @@ class MainActivity : AppCompatActivity(), RowHost {
             compareBy<Dev>({ !it.connected }, { !it.inRange }, { it.distance?.let { d -> roundDist(d) } ?: 999f }, { nameOf(it).lowercase() })
         )
         val connected = all.filter { !it.saved && it.connected }.sortedBy { nameOf(it).lowercase() }
+        val unidentified = all.filter { !it.saved && !it.connected && it.hub && it.inRange }.sortedBy { it.address }
         val nearby = all
-            .filter { !it.saved && !it.connected && it.inRange && (!hideUnnamed || !it.name.isNullOrBlank()) }
+            .filter { !it.saved && !it.connected && !it.hub && it.inRange && (!hideUnnamed || !it.name.isNullOrBlank()) }
             .sortedWith(compareBy<Dev>({ it.distance?.let { d -> roundDist(d) } ?: 999f }, { nameOf(it).lowercase() }))
             .take(40)
 
@@ -493,10 +567,17 @@ class MainActivity : AppCompatActivity(), RowHost {
                 hasPerm = hasPerm,
                 error = ScanHub.error,
                 hideUnnamed = hideUnnamed,
+                checking = ScanHub.checking,
+                report = ScanHub.report,
                 found = all.count { it.inRange || it.connected }
             )
         )
 
+        if (unidentified.isNotEmpty()) {
+            rows.add(Row.Title("Segnali Find Hub", unidentified.size))
+            rows.add(Row.Empty("unassigned","Identità non confermata. Gli indirizzi cambiano e possono appartenere anche ad accessori già in elenco o di altre persone."))
+            rows.addAll(toItems(unidentified))
+        }
         rows.add(Row.Title("Associati al telefono", saved.size))
         if (saved.isEmpty()) {
             rows.add(

@@ -33,6 +33,18 @@ class Dev(val address: String) {
     val displayName get() = if (saved) nickname ?: name else name
     var category = "Bluetooth"
     var lowEnergy = false
+    var hub = false
+    val probeable get() = DeviceState.probeable(saved, lowEnergy, hub)
+    var batteryAt = 0L
+    var batterySource = ""
+    var batteryIssue = ""
+    fun recordBattery(value: Int, source: String) {
+        battery = value
+        batterySource = source
+        batteryAt = SystemClock.elapsedRealtime()
+        batteryIssue = ""
+        batteryState = 2
+    }
     var lastSignal = 0L
     var connected = false
     var saved: Boolean = false
@@ -104,6 +116,7 @@ object ScanHub {
     private var connections: Connections? = null
     private const val RETRY_BATTERY_MS = 60000L
     private const val GATT_TIMEOUT_MS = 10000L
+    private val FIND_HUB = android.os.ParcelUuid.fromString("0000feaa-0000-1000-8000-00805f9b34fb")
     private val BATTERY_SERVICE: UUID = UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb")
     private val BATTERY_LEVEL: UUID = UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb")
 
@@ -144,10 +157,14 @@ object ScanHub {
 
     fun requiredPermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= 31) {
-            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
         } else {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
+
+    fun hasLocation(): Boolean = appCtx?.let {
+        ContextCompat.checkSelfPermission(it, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    } == true
 
     fun hasScanPerm(): Boolean {
         val app = appCtx ?: return false
@@ -220,6 +237,7 @@ object ScanHub {
             if (!hasConnectPerm()) devices.clear()
         }
         val want = enabled && attached > 0 && hasScanPerm() && btOn()
+        if (!want && (checking || gatt != null)) cancelChecks()
         if (want && !scanning) startInternal() else if (!want && scanning) stopInternal()
         notifyListeners()
     }
@@ -237,6 +255,7 @@ object ScanHub {
         if (tickN % 3 == 1 || tickN == 2) refreshBonded()
         if (tickN % 3 == 2) refreshBatteries()
         for (d in devices.values) d.update(now)
+        devices.values.removeAll { !it.saved && !it.connected && it.hub && now - it.lastSeen >= Dev.LOST_MS }
         devices.values.removeAll { !DeviceState.keep(it.saved, it.connected, now - it.lastSeen) }
         notifyListeners()
     }
@@ -307,10 +326,9 @@ object ScanHub {
 
     private fun refreshBatteries() {
         for (d in devices.values) {
-            if (!d.saved && !d.inRange) continue
+            if (!d.connected || d.batteryState == 1) continue
             val b = systemBattery(d.address) ?: continue
-            d.battery = b
-            d.batteryState = 2
+            d.recordBattery(b, "Android")
         }
     }
 
@@ -318,35 +336,85 @@ object ScanHub {
      * Chiede la batteria di un dispositivo: prima il dato di sistema, poi (se il dispositivo e' nel raggio)
      * una connessione veloce al servizio batteria standard del Bluetooth LE. Una lettura alla volta.
      */
-    fun requestBattery(addr: String) {
-        val d = devices[addr] ?: return
-        if (d.battery != null || d.batteryState == 1) return
-        val now = SystemClock.elapsedRealtime()
-        if (d.batteryState == 3 && now - d.batteryTriedAt < RETRY_BATTERY_MS) return
-        val sys = systemBattery(addr)
-        if (sys != null) {
-            d.battery = sys
-            d.batteryState = 2
-            return
+    private val pending = java.util.ArrayDeque<String>()
+    private var total = 0
+    private var levels = 0
+    private var replies = 0
+    private var answered = false
+    var checking = false
+        private set
+    var report = ""
+        private set
+    private val advance = Runnable { nextCheck() }
+
+    fun checkAll() {
+        if (checking || !scanning) return
+        if (gatt != null) finishGatt(null, "In attesa della verifica")
+        val list = devices.values.filter { it.probeable }.sortedByDescending { it.connected || it.inRange }
+        pending.clear()
+        pending.addAll(list.map { it.address })
+        runCatching { adapter()?.cancelDiscovery() }
+        total = pending.size
+        levels = 0
+        replies = 0
+        checking = true
+        nextCheck()
+    }
+
+    fun cancelChecks() {
+        if (checking) { report = "Verifica interrotta"; handler.postDelayed(discoveryRestart,1500) }
+        checking = false
+        pending.clear()
+        handler.removeCallbacks(advance)
+        if (gatt != null) finishGatt(null, "Lettura interrotta")
+        notifyListeners()
+    }
+
+    private fun nextCheck() {
+        if (!checking) return
+        while (pending.isNotEmpty()) {
+            val addr = pending.removeFirst()
+            val d = devices[addr] ?: continue
+            if (!d.probeable) continue
+            report = "Verifica ${total-pending.size}/$total · ${d.displayName ?: addr.takeLast(5)}"
+            requestBattery(addr, true)
+            if (gatt != null || !checking) { notifyListeners(); return }
+            handler.removeCallbacks(advance)
         }
-        if (!d.inRange || gatt != null || !hasConnectPerm()) return
+        checking = false
+        if (scanning) handler.postDelayed(discoveryRestart, 1500)
+        report = if (total == 0) "Nessun accessorio BLE associato" else "Verificati $total · Risposte $replies · Batterie lette $levels"
+        notifyListeners()
+    }
+
+    fun requestBattery(addr: String, force: Boolean = false) {
+        val d = devices[addr] ?: return
+        if (!d.probeable || gatt != null || !hasConnectPerm() || !btOn() || attached == 0) return
+        if (!force && (checking || !d.inRange && !d.connected)) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && (d.batteryAt > 0 && now-d.batteryAt < 300000L ||
+                d.batteryTriedAt > 0 && now-d.batteryTriedAt < RETRY_BATTERY_MS)) return
         val ad = adapter() ?: return
         val ctx = appCtx ?: return
         d.batteryState = 1
+        d.batteryIssue = ""
         d.batteryTriedAt = now
+        answered = false
         gattAddr = addr
         try {
-            val dev = ad.getRemoteDevice(addr)
+            val dev = ad.bondedDevices?.firstOrNull { it.address == addr } ?: ad.getRemoteDevice(addr)
+            if (dev.bondState != BluetoothDevice.BOND_BONDED) {
+                finishGatt(null,"Associazione non confermata")
+                return
+            }
             gatt = dev.connectGatt(ctx, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-            handler.postDelayed(gattTimeout, GATT_TIMEOUT_MS)
-        } catch (e: Exception) {
-            finishGatt(null)
-        }
+            if (gatt == null) finishGatt(null) else handler.postDelayed(gattTimeout, GATT_TIMEOUT_MS)
+        } catch (e: Exception) { finishGatt(null) }
     }
 
-    private val gattTimeout = Runnable { if (gatt != null) finishGatt(null) }
+    private val gattTimeout = Runnable { if (gatt != null) finishGatt(null, "Tempo di risposta scaduto") }
 
-    private fun finishGatt(level: Int?) {
+    private fun finishGatt(level: Int?, issue: String = "Nessuna risposta alla lettura Bluetooth") {
         handler.removeCallbacks(gattTimeout)
         val a = gattAddr
         val g = gatt
@@ -362,13 +430,18 @@ object ScanHub {
         }
         val d = if (a != null) devices[a] else null
         if (d != null) {
-            if (level != null) {
-                d.battery = level
-                d.batteryState = 2
-            } else if (d.battery == null) {
-                d.batteryState = 3
+            val sys = if (d.connected) systemBattery(d.address) else null
+            when {
+                level != null -> d.recordBattery(level, "Bluetooth LE")
+                sys != null -> d.recordBattery(sys, "Android")
+                else -> { d.batteryState = 3; d.batteryIssue = issue }
             }
             d.batteryTriedAt = SystemClock.elapsedRealtime()
+            if (checking && (level != null || sys != null)) levels++
+        }
+        if (checking) {
+            if (answered) replies++
+            handler.postDelayed(advance,250L)
         }
         notifyListeners()
     }
@@ -376,28 +449,34 @@ object ScanHub {
     private fun handleRead(g: BluetoothGatt, status: Int, v: ByteArray?) {
         handler.post {
             if (g !== gatt) return@post
-            val lvl = if (status == BluetoothGatt.GATT_SUCCESS && v != null && v.isNotEmpty()) {
-                v[0].toInt() and 0xFF
-            } else {
-                -1
-            }
-            finishGatt(if (lvl in 0..100) lvl else null)
+            val level = if (status == BluetoothGatt.GATT_SUCCESS) DeviceState.battery(v) else null
+            finishGatt(level, "Livello batteria non leggibile")
         }
     }
 
     // Le callback GATT arrivano su un altro thread: rimandiamo tutto sul principale.
+    private fun discover(g: BluetoothGatt) {
+        if (!runCatching { g.discoverServices() }.getOrDefault(false)) finishGatt(null, "Servizi non disponibili")
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            handler.post {
+                if (g !== gatt) return@post
+                if (status == BluetoothGatt.GATT_SUCCESS && DeviceState.validSignal(rssi)) {
+                    devices[g.device.address]?.addSample(SystemClock.elapsedRealtime(), rssi)
+                }
+                discover(g)
+            }
+        }
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
                 if (g !== gatt) return@post
                 if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
                     finishGatt(null)
                 } else if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    try {
-                        if (!g.discoverServices()) finishGatt(null)
-                    } catch (e: Exception) {
-                        finishGatt(null)
-                    }
+                    answered = true
+                    if (!runCatching { g.readRemoteRssi() }.getOrDefault(false)) discover(g)
                 }
             }
         }
@@ -405,9 +484,9 @@ object ScanHub {
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             handler.post {
                 if (g !== gatt) return@post
-                val ch = g.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_LEVEL)
+                val ch = runCatching { g.getService(BATTERY_SERVICE)?.getCharacteristic(BATTERY_LEVEL) }.getOrNull()
                 if (status != BluetoothGatt.GATT_SUCCESS || ch == null) {
-                    finishGatt(null)
+                    finishGatt(null, if (status == BluetoothGatt.GATT_SUCCESS) "Servizio batteria standard assente" else "Servizi non leggibili")
                     return@post
                 }
                 try {
@@ -437,9 +516,12 @@ object ScanHub {
         error = null
         try {
             refreshBonded()
-            val s = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-            leScanner = ad.bluetoothLeScanner
-            leScanner?.startScan(null, s, leCallback)
+            val s = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).apply {
+                if (ad.isLeExtendedAdvertisingSupported) setLegacy(false)
+            }.build()
+            val scanner = ad.bluetoothLeScanner ?: throw IllegalStateException("Bluetooth LE")
+            leScanner = scanner
+            scanner.startScan(null, s, leCallback)
             scanning = true
             beginDiscovery()
         } catch (e: Exception) {
@@ -449,6 +531,7 @@ object ScanHub {
     }
 
     private fun stopInternal() {
+        if (checking) cancelChecks()
         if (gatt != null) finishGatt(null)
         try {
             leScanner?.stopScan(leCallback)
@@ -470,7 +553,7 @@ object ScanHub {
     private fun beginDiscovery() {
         try {
             val ad = adapter()
-            if (ad != null && !ad.isDiscovering) ad.startDiscovery()
+            if (ad != null && !checking && !ad.isDiscovering) ad.startDiscovery()
         } catch (e: Exception) {
         }
     }
@@ -487,17 +570,28 @@ object ScanHub {
         d.addSample(SystemClock.elapsedRealtime(), rssi)
     }
 
+    private fun receive(result: ScanResult) {
+        if (!scanning) return
+        val age = SystemClock.elapsedRealtimeNanos() - result.timestampNanos
+        if (age >= Dev.LOST_MS * 1000000L) return
+        val record = result.scanRecord
+        onSeen(result.device, result.rssi, record?.deviceName, result.txPower)
+        if (DeviceState.hubFrame(record?.getServiceData(FIND_HUB))) {
+            devices[result.device.address]?.hub = true
+        }
+    }
+
     private val leCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            onSeen(result.device, result.rssi, result.scanRecord?.deviceName, result.txPower)
+            receive(result)
         }
 
         override fun onBatchScanResults(results: MutableList<ScanResult>) {
-            for (r in results) onSeen(r.device, r.rssi, r.scanRecord?.deviceName, r.txPower)
+            for (r in results) receive(r)
         }
 
         override fun onScanFailed(errorCode: Int) {
-            scanning = false
+            stopInternal()
             error = "Ricerca non riuscita (codice $errorCode)"
             notifyListeners()
         }
