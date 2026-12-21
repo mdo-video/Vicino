@@ -58,4 +58,37 @@ class DeviceStateTest {
         assertEquals("Segnale Find Hub · 22:33",DeviceState.hubTitle(null,"00:11:22:33"))
         assertEquals("Borsa · 00:01",DeviceState.hubTitle("Borsa","00:11:00:01"))
     }
+    @Test fun radarGapAndRecovery() {
+        val d = Dev("test")
+        d.addSample(1000L, -60)
+        d.update(1000L)
+        val first = d.distance!!
+        assertTrue(d.inRange)
+        assertNull(d.recentDistance(1000L))
+        d.update(12000L)
+        assertFalse(d.inRange)
+        assertNull(d.distance)
+        assertEquals(first, d.recentDistance(12000L)!!, 0f)
+        assertNull(d.recentDistance(31000L))
+        d.addSample(13000L, -70)
+        d.update(13000L)
+        assertTrue(d.inRange)
+        assertEquals(-70f, d.smooth!!, 0f)
+        assertNull(d.recentDistance(13000L))
+        d.resetSignal()
+        assertNull(d.recentDistance(24000L))
+        assertNull(d.distance)
+    }
+
+    @Test fun ticksWithoutSamplesCannotSimulateMovement() {
+        val d = Dev("test")
+        d.addSample(1000L, -80)
+        d.update(1000L)
+        d.addSample(2000L, -50)
+        d.update(2000L)
+        val reading = d.distance!!
+        d.update(3000L)
+        d.update(4000L)
+        assertEquals(reading, d.distance!!, 0f)
+    }
 }

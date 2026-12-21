@@ -48,6 +48,11 @@ class Dev(val address: String) {
         batteryState = 2
     }
     var lastSignal = 0L
+    var lastBle = 0L
+    private var fresh = false
+    private var lastDistance: Float? = null
+    fun recentDistance(now: Long): Float? =
+        lastDistance?.takeIf { lastSeen > 0 && now - lastSeen in LOST_MS until 30000L }
     var connected = false
     var saved: Boolean = false
     var lastSeen: Long = 0L
@@ -67,6 +72,9 @@ class Dev(val address: String) {
 
     fun resetSignal() {
         samples.clear()
+        lastDistance = null
+        lastBle = 0L
+        fresh = false
         lastSeen = 0L
         smooth = null
         distance = null
@@ -74,6 +82,8 @@ class Dev(val address: String) {
     }
 
     fun addSample(t: Long, rssi: Int) {
+        if (lastSeen > 0 && t - lastSeen >= LOST_MS) resetSignal()
+        fresh = true
         samples.add(longArrayOf(t, rssi.toLong()))
         lastSignal = t
         lastSeen = t
@@ -85,6 +95,8 @@ class Dev(val address: String) {
         samples.removeAll { now - it[0] > WINDOW_MS }
         inRange = lastSeen != 0L && now - lastSeen < LOST_MS
         if (!inRange) { smooth = null; distance = null }
+        if (!fresh) return
+        fresh = false
         if (samples.isNotEmpty()) {
             val sorted = samples.map { it[1] }.sorted()
             val med = sorted[sorted.size / 2].toFloat()
@@ -92,7 +104,10 @@ class Dev(val address: String) {
             smooth = if (prev == null) med else prev + 0.35f * (med - prev)
         }
         val s = smooth
-        if (s != null) distance = rssiToDistance(s, refRssi)
+        if (s != null) {
+            distance = rssiToDistance(s, refRssi)
+            lastDistance = distance
+        }
     }
 
     companion object {
@@ -206,17 +221,26 @@ object ScanHub {
     }
 
     /** Ogni schermata visibile chiama attach() in onStart e detach() in onStop. */
-    fun attach() {
+    private val releaseScan = Runnable { if (attached == 0) reconcile() }
+    private var focused: String? = null
+
+    fun attach(detail: String? = null) {
+        handler.removeCallbacks(releaseScan)
+        if (detail != null) focused = detail
         attached++
         reconcile()
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
 
-    fun detach() {
+    fun detach(detail: String? = null) {
+        if (detail != null && focused == detail) focused = null
         attached = (attached - 1).coerceAtLeast(0)
-        reconcile()
-        if (attached == 0) handler.removeCallbacks(tick)
+        if (attached == 0) {
+            handler.removeCallbacks(tick)
+            // Allow the next Activity to take over without resetting the radio.
+            handler.postDelayed(releaseScan, 750L)
+        } else reconcile()
     }
 
     /** Volonta' dell'utente: cerca / ferma. */
@@ -257,7 +281,7 @@ object ScanHub {
         if (tickN % 3 == 1 || tickN == 2) refreshBonded()
         if (tickN % 3 == 2) refreshBatteries()
         for (d in devices.values) d.update(now)
-        devices.values.removeAll { !it.saved && !it.connected && it.hub && now - it.lastSeen >= Dev.LOST_MS }
+        devices.values.removeAll { !it.saved && !it.connected && it.hub && it.address != focused && now - it.lastSeen >= Dev.LOST_MS }
         devices.values.removeAll { !DeviceState.keep(it.saved, it.connected, now - it.lastSeen) }
         notifyListeners()
     }
@@ -568,6 +592,13 @@ object ScanHub {
     private fun beginDiscovery() {
         try {
             val ad = adapter()
+            val bleAt = focused?.let { devices[it]?.lastBle } ?: 0L
+            if (bleAt > 0 && SystemClock.elapsedRealtime() - bleAt < Dev.LOST_MS) {
+                // Keep BLE listening without starting another classic inquiry.
+                handler.removeCallbacks(discoveryRestart)
+                handler.postDelayed(discoveryRestart, 1500L)
+                return
+            }
             if (ad != null && !checking && !ad.isDiscovering) ad.startDiscovery()
         } catch (e: Exception) {
         }
@@ -592,6 +623,7 @@ object ScanHub {
         if (age >= Dev.LOST_MS * 1000000L) return
         val record = result.scanRecord
         onSeen(result.device, result.rssi, record?.deviceName, result.txPower)
+        if (DeviceState.validSignal(result.rssi)) devices[result.device.address]?.lastBle = SystemClock.elapsedRealtime()
         if (DeviceState.hubFrame(record?.getServiceData(FIND_HUB))) {
             val d = devices[result.device.address] ?: return
             val now = SystemClock.elapsedRealtime()

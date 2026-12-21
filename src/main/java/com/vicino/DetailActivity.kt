@@ -414,7 +414,7 @@ class DetailActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        ScanHub.attach()
+        ScanHub.attach(addr)
         ScanHub.enable(true)
         ScanHub.addListener(listener)
         update()
@@ -423,7 +423,7 @@ class DetailActivity : AppCompatActivity() {
     override fun onStop() {
         if (::direct.isInitialized) direct.close()
         ScanHub.removeListener(listener)
-        ScanHub.detach()
+        ScanHub.detach(addr)
         super.onStop()
     }
 
@@ -450,7 +450,7 @@ class DetailActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun updateBattery(d: Dev?, live: Boolean) {
+    private fun updateBattery(d: Dev?) {
         val b = d?.battery
         retry.visibility = if (d?.probeable == true && ScanHub.btOn()) View.VISIBLE else View.GONE
         retry.isEnabled = !ScanHub.checking && d?.batteryState != 1
@@ -470,8 +470,6 @@ class DetailActivity : AppCompatActivity() {
             else -> "Livello non comunicato ad Android"
         }
         batBody.text = listOf(last,note).filter { it.isNotBlank() }.joinToString("\n")
-        if (!direct.running && d != null && (live || d.connected) && !ScanHub.checking)
-            ScanHub.requestBattery(d.address)
     }
 
     private fun update() {
@@ -510,6 +508,8 @@ class DetailActivity : AppCompatActivity() {
         val dist = d?.distance
         val live = d != null && d.inRange && dist != null
 
+        val held = if (ScanHub.scanning && !live) d?.recentDistance(SystemClock.elapsedRealtime()) else null
+        radar.alpha = if (held != null) 0.5f else 1f
         if (live && dist != null) {
             if (showingDash) {
                 showingDash = false
@@ -523,9 +523,9 @@ class DetailActivity : AppCompatActivity() {
             }
 
             val now = SystemClock.elapsedRealtime()
-            history.add(Pair(now, dist))
+            if (history.lastOrNull()?.first != seen) history.add(Pair(seen, dist))
             history.removeAll { now - it.first > 6000L }
-            val old = history.first().second
+            val old = history.firstOrNull()?.second ?: dist
             val delta = dist - old
             val thr = maxOf(0.3f, 0.12f * dist)
             val trend = when {
@@ -553,19 +553,18 @@ class DetailActivity : AppCompatActivity() {
             signal.setLevel(rssiLevel(s))
             rssiText.text = if (s != null) "${s.roundToInt()} dBm" else "—"
         } else {
-            if (!showingDash) {
-                showingDash = true
-                number.text = "—"
-                number.setTextColor(col.onVariant)
-            }
+            showingDash = true
+            number.text = if (held != null) fmtMeters(held) else "—"
+            number.setTextColor(col.onVariant)
             history.clear()
             lastBucket = -1
-            radar.setTarget(dist, null, false)
+            radar.setTarget(held, null, held != null, snap = true)
             signal.setLevel(0f)
             rssiText.text = "—"
-            label.text = if (d?.connected == true) "Distanza non disponibile" else if (d?.lastSeen == 0L || d == null) "Cerco il dispositivo…" else "Segnale perso"
+            label.text = if (held != null) "Ultima stima · ${DeviceState.age(SystemClock.elapsedRealtime() - seen)}" else if (d?.connected == true) "Distanza non disponibile" else if (d?.lastSeen == 0L || d == null) "Cerco il dispositivo…" else "Segnale perso"
             setPill(
                 when {
+                    held != null -> "In attesa di un nuovo segnale"
                     !ScanHub.btOn() -> "Bluetooth spento"
                     d?.connected == true -> "Connesso senza segnale di distanza"
                     !ScanHub.scanning -> "Ricerca ferma"
@@ -573,6 +572,6 @@ class DetailActivity : AppCompatActivity() {
                 }
             )
         }
-        updateBattery(d, live)
+        updateBattery(d)
     }
 }
