@@ -20,6 +20,10 @@ import kotlin.math.roundToInt
 /** Schermata del singolo dispositivo: radar, distanza grande che "scorre", caldo/freddo e (se c'e') la direzione UWB. */
 class DetailActivity : AppCompatActivity() {
 
+    private lateinit var direct: DirectSignal
+    private lateinit var directButton: MaterialButton
+    private lateinit var signalInfo: TextView
+    private lateinit var rename: MaterialButton
     private lateinit var addr: String
     private lateinit var col: Colors
     private lateinit var radar: RadarView
@@ -76,6 +80,7 @@ class DetailActivity : AppCompatActivity() {
             return
         }
         addr = a
+        direct = DirectSignal(this, addr)
         col = colors()
 
         val root = LinearLayout(this).apply {
@@ -174,6 +179,29 @@ class DetailActivity : AppCompatActivity() {
         ).apply { topMargin = dp(12) })
         val heroCard = card(hero)
         root.addView(heroCard)
+        val search = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16),dp(12),dp(16),dp(12))
+        }
+        signalInfo = body("", col.onVariant)
+        search.addView(signalInfo)
+        directButton = MaterialButton(this).apply {
+            isAllCaps = false
+            cornerRadius = dp(24)
+            setOnClickListener {
+                if (direct.running) direct.close() else direct.start()
+                update()
+            }
+        }
+        search.addView(directButton)
+        rename = MaterialButton(this, null, MR.attr.materialButtonOutlinedStyle).apply {
+            text = "Personalizza nome"
+            isAllCaps = false
+            cornerRadius = dp(24)
+            setOnClickListener { editName() }
+        }
+        search.addView(rename)
+        root.addView(card(search))
 
         // ---------- segnale ----------
         val sig = LinearLayout(this).apply {
@@ -314,6 +342,24 @@ class DetailActivity : AppCompatActivity() {
         overridePendingTransition(R.anim.stay, R.anim.slide_down)
     }
 
+    private fun editName() {
+        val d = ScanHub.devices[addr] ?: return
+        val field = android.widget.EditText(this).apply {
+            setSingleLine()
+            hint = d.name ?: "Nome dispositivo"
+            setText(d.nickname.orEmpty())
+            filters = arrayOf(android.text.InputFilter.LengthFilter(48))
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Nome in Vicino")
+            .setMessage("Solo per questo accessorio · ${addr.takeLast(5)}")
+            .setView(field)
+            .setNegativeButton("Annulla", null)
+            .setNeutralButton("Ripristina") { _, _ -> ScanHub.rename(addr, "") }
+            .setPositiveButton("Salva") { _, _ -> ScanHub.rename(addr, field.text.toString()) }
+            .show()
+    }
+
     override fun onStart() {
         super.onStart()
         ScanHub.attach()
@@ -323,6 +369,7 @@ class DetailActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        if (::direct.isInitialized) direct.close()
         ScanHub.removeListener(listener)
         ScanHub.detach()
         super.onStop()
@@ -339,7 +386,7 @@ class DetailActivity : AppCompatActivity() {
     }
 
     private val bucketLabels = arrayOf(
-        "Vicinissimo", "Vicino", "Nella stessa stanza", "Un po' lontano", "Lontano"
+        "Vicinissimo", "Vicino", "A qualche metro", "Un po' lontano", "Lontano"
     )
 
     private fun setPill(text: String) {
@@ -355,7 +402,7 @@ class DetailActivity : AppCompatActivity() {
         val b = d?.battery
         val texts: Pair<String, String> = when {
             b != null && live -> Pair("$b%", "Livello comunicato dal dispositivo.")
-            b != null -> Pair("$b%", "Ultimo valore letto: ora il dispositivo è fuori portata.")
+            b != null -> Pair("$b%", "Ultimo valore letto dal dispositivo.")
             d == null -> Pair("—", "Cerco il dispositivo…")
             d.batteryState == 1 -> Pair("Leggo…", "Mi collego un attimo al dispositivo per leggere la batteria.")
             d.batteryState == 3 -> Pair(
@@ -371,13 +418,13 @@ class DetailActivity : AppCompatActivity() {
         }
         batPill.text = texts.first
         batBody.text = texts.second
-        if (live && d != null && b == null) ScanHub.requestBattery(d.address)
+        if (!direct.running && live && d != null && b == null) ScanHub.requestBattery(d.address)
     }
 
     private fun update() {
         if (!::numSpring.isInitialized) return
         val d = ScanHub.devices[addr]
-        val nm = d?.name
+        val nm = d?.displayName
         titleView.text = if (!nm.isNullOrBlank()) nm else "Dispositivo ${addr.takeLast(5)}"
         val state = when {
             d?.connected == true && d.saved -> "Associato · Connesso"
@@ -385,7 +432,23 @@ class DetailActivity : AppCompatActivity() {
             d?.saved == true -> "Associato"
             else -> "Non associato"
         }
-        sub.text = "$state · ${addr.takeLast(5)}"
+        sub.text = "${d?.category ?: "Bluetooth"} · $state · ${addr.takeLast(5)}"
+        val canSearch = d?.saved == true && d.lowEnergy && ScanHub.btOn()
+        if (!canSearch && direct.running) direct.close()
+        directButton.visibility = if (canSearch) View.VISIBLE else View.GONE
+        directButton.text = if (direct.running) "Ferma ricerca diretta" else "Cerca segnale diretto"
+        rename.visibility = if (d?.saved == true) View.VISIBLE else View.GONE
+        val seen = d?.lastSignal ?: 0L
+        val last = if (seen > 0) "Ultimo segnale " + DeviceState.age(SystemClock.elapsedRealtime() - seen)
+            else "Nessuna misura in questa sessione"
+        val hint = when {
+            direct.message.isNotEmpty() -> direct.message
+            d?.inRange == true -> "Distanza indicativa. Segui le variazioni del segnale."
+            canSearch -> "La ricerca diretta prova a leggere il segnale Bluetooth LE di questo accessorio."
+            d?.connected == true -> "La connessione da sola non indica la distanza."
+            else -> "Il radar richiede un segnale Bluetooth rilevabile."
+        }
+        signalInfo.text = "$last\n$hint"
 
         val dist = d?.distance
         val live = d != null && d.inRange && dist != null

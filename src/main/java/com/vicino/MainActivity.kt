@@ -46,6 +46,8 @@ sealed class Row {
     data class Item(
         val address: String,
         val name: String,
+        val category: String,
+        val recent: String?,
         val connected: Boolean,
         val scanning: Boolean,
         val inRange: Boolean,
@@ -343,7 +345,12 @@ class DeviceAdapter(
         val ctx = h.root.context
         h.address = r.address
         h.name.text = r.name
-        h.sub.text = DeviceState.status(r.connected, r.distance?.let { fmtDistRow(it) }, r.scanning)
+        val status = DeviceState.status(r.connected, r.distance?.let { fmtDistRow(it) }, r.scanning)
+        h.sub.text = when {
+            r.connected && r.distance == null -> "${r.category} · Connesso\nDistanza non disponibile"
+            !r.inRange && r.recent != null -> "${r.category} · Ultimo segnale ${r.recent}"
+            else -> "${r.category} · $status"
+        }
         h.sub.setTextColor(if (r.connected) col.primary else col.onVariant)
         val letter = r.name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "•"
         h.avatar.text = letter
@@ -440,10 +447,10 @@ class MainActivity : AppCompatActivity(), RowHost {
     // ---------- costruzione delle righe ----------
 
     private fun nameOf(d: Dev): String {
-        val n = d.name
+        val n = d.displayName
         val suffix = d.address.takeLast(5)
         if (n.isNullOrBlank()) return "Dispositivo $suffix"
-        return if (d.saved && ScanHub.devices.values.any { it !== d && it.saved && it.name.equals(n,true) }) "$suffix · $n" else n
+        return if (d.saved && ScanHub.devices.values.any { it !== d && it.saved && it.displayName.equals(n,true) }) "$suffix · $n" else n
     }
 
     private fun toItems(list: List<Dev>): List<Row> {
@@ -451,6 +458,8 @@ class MainActivity : AppCompatActivity(), RowHost {
             Row.Item(
                 address = d.address,
                 name = nameOf(d),
+                category = d.category,
+                recent = if (!d.inRange && d.lastSignal > 0) DeviceState.age(android.os.SystemClock.elapsedRealtime() - d.lastSignal) else null,
                 connected = d.connected,
                 scanning = ScanHub.scanning,
                 inRange = d.inRange,

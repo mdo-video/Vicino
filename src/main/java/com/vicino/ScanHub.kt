@@ -29,6 +29,11 @@ import java.util.UUID
 /** Un dispositivo Bluetooth visto (o associato) con il suo segnale filtrato. */
 class Dev(val address: String) {
     var name: String? = null
+    var nickname: String? = null
+    val displayName get() = if (saved) nickname ?: name else name
+    var category = "Bluetooth"
+    var lowEnergy = false
+    var lastSignal = 0L
     var connected = false
     var saved: Boolean = false
     var lastSeen: Long = 0L
@@ -56,6 +61,7 @@ class Dev(val address: String) {
 
     fun addSample(t: Long, rssi: Int) {
         samples.add(longArrayOf(t, rssi.toLong()))
+        lastSignal = t
         lastSeen = t
         if (samples.size > 40) samples.removeAt(0)
     }
@@ -243,6 +249,29 @@ object ScanHub {
             runCatching { b.name }.getOrNull(), broadcast, previous
         )
 
+    private fun identify(d: Dev, b: BluetoothDevice) {
+        val kind = runCatching { b.type }.getOrNull()
+        d.lowEnergy = kind == BluetoothDevice.DEVICE_TYPE_LE || kind == BluetoothDevice.DEVICE_TYPE_DUAL
+        val group = runCatching { b.bluetoothClass?.majorDeviceClass }.getOrNull()
+        val fallback = when (group) {
+            android.bluetooth.BluetoothClass.Device.Major.AUDIO_VIDEO -> "Audio / video"
+            android.bluetooth.BluetoothClass.Device.Major.WEARABLE -> "Indossabile"
+            android.bluetooth.BluetoothClass.Device.Major.PERIPHERAL -> "Periferica"
+            android.bluetooth.BluetoothClass.Device.Major.COMPUTER -> "Computer"
+            android.bluetooth.BluetoothClass.Device.Major.PHONE -> "Telefono"
+            else -> if (d.lowEnergy) "Bluetooth LE" else "Bluetooth"
+        }
+        d.category = DeviceState.category(runCatching { b.name }.getOrNull(), DeviceState.category(d.name, fallback))
+    }
+
+    fun rename(address: String, value: String) {
+        val d = devices[address] ?: return
+        if (!d.saved) return
+        d.nickname = value.trim().take(48).ifBlank { null }
+        appCtx?.getSharedPreferences("labels",0)?.edit()?.putString(address,d.nickname)?.apply()
+        notifyListeners()
+    }
+
     private fun refreshBonded() {
         if (attached == 0 || !hasConnectPerm() || !btOn()) return
         val ad = adapter() ?: return
@@ -251,6 +280,8 @@ object ScanHub {
         for ((address, b) in active + paired.orEmpty()) {
             val d = devices.getOrPut(address) { Dev(address) }
             d.name = friendly(b, previous = d.name)
+            identify(d,b)
+            d.nickname = appCtx?.getSharedPreferences("labels",0)?.getString(address,null)
         }
         for (d in devices.values) {
             if (paired != null) d.saved = d.address in paired
@@ -446,11 +477,12 @@ object ScanHub {
 
     private fun onSeen(dev: BluetoothDevice, rssi: Int, advName: String?, tx: Int?) {
         if (!scanning) return
-        if (rssi !in -127..-1) return // 127 = RSSI non disponibile
+        if (!DeviceState.validSignal(rssi)) return // 127 = RSSI non disponibile
         val d = devices.getOrPut(dev.address) { Dev(dev.address) }
         if (!d.saved) d.saved = runCatching { dev.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
         d.name = if (d.saved || d.connected) friendly(dev, advName, d.name)
             else advName?.trim()?.takeIf { it.isNotEmpty() } ?: d.name ?: friendly(dev)
+        if (d.category == "Bluetooth") identify(d,dev)
         if (tx != null && tx != 127 && tx in -40..20) d.refRssi = tx - 41
         d.addSample(SystemClock.elapsedRealtime(), rssi)
     }

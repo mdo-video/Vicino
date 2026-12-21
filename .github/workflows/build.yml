@@ -62,5 +62,5 @@ jobs:
           gh release create "v1.${{ github.run_number }}" Vicino.apk \
             --target "${{ github.sha }}" \
             --title "Vicino 1.${{ github.run_number }}" \
-            --notes "Nomi Bluetooth salvati, dispositivi connessi separati dalla stima di distanza e accesso a Find Hub." \
+            --notes "Ricerca diretta BLE su richiesta, categorie, nomi personali e ultimo segnale per gli accessori." \
             --latest
