@@ -13,7 +13,7 @@ internal object LastPlace {
     private var data: JSONObject? = null
     private var manager: LocationManager? = null
     private var fix: Location? = null
-    private var next = 0L
+    private val savedAt = mutableMapOf<String,Long>()
     private fun file(c: Context) = AtomicFile(File(c.noBackupFilesDir,"last-places.json"))
     private fun load(c: Context): JSONObject = data ?: runCatching {
         JSONObject(String(file(c).readFully(),Charsets.UTF_8))
@@ -51,7 +51,7 @@ internal object LastPlace {
         runCatching { manager?.removeUpdates(listener) }
         manager = null
         fix = null
-        next = 0L
+        savedAt.clear()
     }
     @SuppressLint("MissingPermission")
     fun tick(c: Context, devices: Collection<Dev>, now: Long) {
@@ -68,10 +68,12 @@ internal object LastPlace {
             }
         }
         val p = fix ?: return
-        if (now < next || !Radio.freshFix(now-p.elapsedRealtimeNanos/1000000L,p.accuracy)) return
+        if (!Radio.freshFix(now-p.elapsedRealtimeNanos/1000000L,p.accuracy)) return
+        val pending = seen.filter { d -> savedAt[d.address]?.let { now-it >= 10000L } ?: true }
+        if (pending.isEmpty()) return
         val updated = JSONObject(load(c).toString())
-        for (d in seen) updated.put(d.address, JSONObject().put("lat",p.latitude).put("lon",p.longitude)
+        for (d in pending) updated.put(d.address, JSONObject().put("lat",p.latitude).put("lon",p.longitude)
             .put("accuracy",p.accuracy.toInt()).put("time",System.currentTimeMillis()-(now-d.lastSeen)))
-        if (persist(c,updated)) next = now + 10000L
+        if (persist(c,updated)) pending.forEach { savedAt[it.address] = now }
     }
 }

@@ -292,7 +292,7 @@ object ScanHub {
         if (tickN % 3 == 1 || tickN == 2) refreshBonded()
         if (tickN % 3 == 2) refreshBatteries()
         for (d in devices.values) d.update(now)
-        if (attached > 0 && scanning && hasLocation()) appCtx?.let { LastPlace.tick(it, devices.values, now) }
+        if (attached > 0 && scanning && hasLocation()) appCtx?.let { LastPlace.tick(it, devices.values, now) } else LastPlace.stop()
         devices.values.removeAll { !it.saved && !it.connected && it.hub && it.address != focused && now - it.lastSeen >= Dev.LOST_MS }
         devices.values.removeAll { !DeviceState.keep(it.saved, it.connected, now - it.lastSeen) }
         notifyListeners()

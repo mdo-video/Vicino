@@ -36,7 +36,7 @@ jobs:
           cp -R src/. "$PROJ/app/src/"
           echo >> "$PROJ/app/build.gradle.kts"
           echo 'dependencies { implementation("no.nordicsemi.android:ble:2.11.0"); testImplementation("junit:junit:4.13.2") }' >> "$PROJ/app/build.gradle.kts"
-          echo 'android.defaultConfig { versionCode = 200 + ${{ github.run_number }} - 14; versionName = "2." + (${{ github.run_number }} - 14) }' >> "$PROJ/app/build.gradle.kts"
+          echo 'android.defaultConfig { versionCode = 200 + ${{ github.run_number }} - 15; versionName = "2." + (${{ github.run_number }} - 15) }' >> "$PROJ/app/build.gradle.kts"
       - name: Apply canonical Fluid design
         run: |
           set -euo pipefail
@@ -60,7 +60,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          minor=$((GITHUB_RUN_NUMBER - 14))
+          minor=$((GITHUB_RUN_NUMBER - 15))
           gh release create "v2.$minor" Vicino.apk \
             --target "${{ github.sha }}" \
             --title "Vicino 2.$minor" \

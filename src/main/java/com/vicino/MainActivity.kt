@@ -250,8 +250,9 @@ class DeviceAdapter(
         inner.addView(check)
         inner.addView(summary)
         inner.addView(ctx.findHubButton())
-        inner.addView(MaterialButton(ctx,null,MR.attr.materialButtonTextStyle).apply {
+        inner.addView(MaterialButton(ctx,null,MR.attr.materialButtonOutlinedStyle).apply {
             isAllCaps = false
+            cornerRadius = ctx.dp(24)
             text = "Ultima posizione · Impostazioni"
             setOnClickListener { host.placeSettings() }
         })
