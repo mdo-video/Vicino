@@ -68,6 +68,14 @@ class Dev(val address: String) {
     /** Segnale (dBm) misurato a 1 metro: se il dispositivo dichiara la potenza lo ricaviamo, altrimenti valore tipico. */
     var refRssi: Int = DEFAULT_REF
 
+    var calibration: Int? = null
+    fun calibratedLevel(start: Long, now: Long) = Radio.calibration(samples,start,now)
+    fun quality(now: Long): String = when {
+        !inRange || now - lastSeen > 3000L -> "In attesa di letture"
+        samples.size < 5 -> "Poche letture"
+        Radio.stable(samples.map { it[1].toInt() }) -> "Segnale stabile"
+        else -> "Segnale variabile"
+    }
     private val samples = ArrayList<LongArray>() // [istante, rssi]
 
     fun resetSignal() {
@@ -83,14 +91,16 @@ class Dev(val address: String) {
 
     fun addSample(t: Long, rssi: Int) {
         if (lastSeen > 0 && t - lastSeen >= LOST_MS) resetSignal()
+        if (t < lastSeen || !DeviceState.validSignal(rssi)) return
         fresh = true
+        if (samples.isNotEmpty() && samples.last()[0] / 200 == t / 200) samples.removeAt(samples.lastIndex)
         samples.add(longArrayOf(t, rssi.toLong()))
         lastSignal = t
         lastSeen = t
         if (samples.size > 40) samples.removeAt(0)
     }
 
-    /** Mediana degli ultimi secondi + media mobile: il segnale radio e' molto "rumoroso". */
+    /** Media troncata degli ultimi secondi + media mobile: il segnale radio e' molto "rumoroso". */
     fun update(now: Long) {
         samples.removeAll { now - it[0] > WINDOW_MS }
         inRange = lastSeen != 0L && now - lastSeen < LOST_MS
@@ -98,14 +108,13 @@ class Dev(val address: String) {
         if (!fresh) return
         fresh = false
         if (samples.isNotEmpty()) {
-            val sorted = samples.map { it[1] }.sorted()
-            val med = sorted[sorted.size / 2].toFloat()
+            val med = Radio.estimate(samples.map { it[1].toInt() })
             val prev = smooth
             smooth = if (prev == null) med else prev + 0.35f * (med - prev)
         }
         val s = smooth
         if (s != null) {
-            distance = rssiToDistance(s, refRssi)
+            distance = rssiToDistance(s, calibration ?: refRssi)
             lastDistance = distance
         }
     }
@@ -238,6 +247,7 @@ object ScanHub {
         if (detail != null && focused == detail) focused = null
         attached = (attached - 1).coerceAtLeast(0)
         if (attached == 0) {
+            LastPlace.stop()
             handler.removeCallbacks(tick)
             // Allow the next Activity to take over without resetting the radio.
             handler.postDelayed(releaseScan, 750L)
@@ -282,6 +292,7 @@ object ScanHub {
         if (tickN % 3 == 1 || tickN == 2) refreshBonded()
         if (tickN % 3 == 2) refreshBatteries()
         for (d in devices.values) d.update(now)
+        if (attached > 0 && scanning && hasLocation()) appCtx?.let { LastPlace.tick(it, devices.values, now) }
         devices.values.removeAll { !it.saved && !it.connected && it.hub && it.address != focused && now - it.lastSeen >= Dev.LOST_MS }
         devices.values.removeAll { !DeviceState.keep(it.saved, it.connected, now - it.lastSeen) }
         notifyListeners()
@@ -343,6 +354,7 @@ object ScanHub {
         }
         for (d in devices.values) {
             if (paired != null) d.saved = d.address in paired
+            d.calibration = if (d.saved) appCtx?.getSharedPreferences("radio",0)?.getInt(d.address,0)?.takeIf { it < 0 } else null
             d.connected = d.address in active
         }
     }
@@ -583,6 +595,7 @@ object ScanHub {
         handler.removeCallbacks(discoveryRestart)
         leScanner = null
         scanning = false
+        LastPlace.stop()
         trial = null
         sessionLabels.clear()
         devices.values.forEach { it.sessionName = null; it.resetSignal() }

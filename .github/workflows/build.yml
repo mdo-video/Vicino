@@ -35,7 +35,8 @@ jobs:
         run: |
           cp -R src/. "$PROJ/app/src/"
           echo >> "$PROJ/app/build.gradle.kts"
-          echo 'dependencies { testImplementation("junit:junit:4.13.2") }' >> "$PROJ/app/build.gradle.kts"
+          echo 'dependencies { implementation("no.nordicsemi.android:ble:2.11.0"); testImplementation("junit:junit:4.13.2") }' >> "$PROJ/app/build.gradle.kts"
+          echo 'android.defaultConfig { versionCode = 200 + ${{ github.run_number }} - 14; versionName = "2." + (${{ github.run_number }} - 14) }' >> "$PROJ/app/build.gradle.kts"
       - name: Apply canonical Fluid design
         run: |
           set -euo pipefail
@@ -59,8 +60,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v1.${{ github.run_number }}" Vicino.apk \
+          minor=$((GITHUB_RUN_NUMBER - 14))
+          gh release create "v2.$minor" Vicino.apk \
             --target "${{ github.sha }}" \
-            --title "Vicino 1.${{ github.run_number }}" \
-            --notes "La scheda Direzione UWB appare solo sui telefoni compatibili." \
+            --title "Vicino 2.$minor" \
+            --notes "Radar con grafico, vibrazione e calibrazione. Lettura diretta Nordic BLE, stato batteria e ultima posizione locale facoltativa." \
             --latest

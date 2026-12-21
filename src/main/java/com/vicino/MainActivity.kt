@@ -73,6 +73,7 @@ object RowDiff : DiffUtil.ItemCallback<Row>() {
 }
 
 interface RowHost {
+    fun placeSettings()
     fun identifyTracker()
     fun onCheck()
     fun onMain()
@@ -249,6 +250,11 @@ class DeviceAdapter(
         inner.addView(check)
         inner.addView(summary)
         inner.addView(ctx.findHubButton())
+        inner.addView(MaterialButton(ctx,null,MR.attr.materialButtonTextStyle).apply {
+            isAllCaps = false
+            text = "Ultima posizione · Impostazioni"
+            setOnClickListener { host.placeSettings() }
+        })
 
         val card = MaterialCardView(ctx).apply {
             radius = ctx.dp(28).toFloat()
@@ -484,6 +490,26 @@ class MainActivity : AppCompatActivity(), RowHost {
     }
 
     private val trackerGuide by lazy { TrackerGuide(this) }
+    override fun placeSettings() {
+        val active = LastPlace.enabled(this)
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(if (active) "Ultima posizione attiva" else "Salvare l’ultima posizione?")
+            .setMessage("Solo mentre Vicino è visibile e la ricerca è attiva, salviamo sul telefono un solo punto per ogni dispositivo associato con segnale recente. Indica dove si trovava il telefono. Puoi aprirlo dalla scheda del dispositivo. Disattivando, elimini tutti i punti.")
+            .setNegativeButton("Chiudi",null)
+            .setPositiveButton(if (active) "Disattiva ed elimina" else "Attiva") { _, _ ->
+                if (!active && !ScanHub.hasLocation()) {
+                    permissions()
+                } else {
+                    val ok = LastPlace.set(this,!active)
+                    android.widget.Toast.makeText(this,when {
+                        !ok -> "Impossibile aggiornare le impostazioni"
+                        active -> "Posizioni eliminate"
+                        else -> "Ultima posizione attiva"
+                    },android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }.show()
+    }
+
     override fun identifyTracker() = trackerGuide.open()
 
     override fun onStop() {
@@ -547,7 +573,7 @@ class MainActivity : AppCompatActivity(), RowHost {
                 },
                 battery = when {
                     d.batteryState == 1 -> "Lettura batteria…"
-                    d.battery != null -> "Batteria ${d.battery}% · ${DeviceState.age(android.os.SystemClock.elapsedRealtime()-d.batteryAt)}"
+                    d.battery != null -> "${Radio.battery(d.battery)} · Batteria ${d.battery}% · ${DeviceState.age(android.os.SystemClock.elapsedRealtime()-d.batteryAt)}"
                     d.batteryState == 3 -> "Batteria non leggibile"
                     else -> null
                 },
@@ -592,12 +618,7 @@ class MainActivity : AppCompatActivity(), RowHost {
             )
         )
 
-        if (unidentified.isNotEmpty()) {
-            rows.add(Row.Title("Segnali Find Hub", unidentified.size))
-            rows.add(Row.Empty("unassigned","Usa «Identifica tracker» per confrontare i segnali. Possono appartenere ad altri utenti."))
-            rows.addAll(toItems(unidentified))
-        }
-        rows.add(Row.Title("Associati al telefono", saved.size))
+        rows.add(Row.Title("I miei dispositivi", saved.size))
         if (saved.isEmpty()) {
             rows.add(
                 Row.Empty(
@@ -615,7 +636,12 @@ class MainActivity : AppCompatActivity(), RowHost {
             rows.add(Row.Title("Altri connessi", connected.size))
             rows.addAll(toItems(connected))
         }
-        rows.add(Row.Title("Altri nelle vicinanze", nearby.size))
+        if (unidentified.isNotEmpty()) {
+            rows.add(Row.Title("Segnali Find Hub", unidentified.size))
+            rows.add(Row.Empty("unassigned","Usa «Identifica tracker» per confrontare i segnali. Possono appartenere ad altri utenti."))
+            rows.addAll(toItems(unidentified))
+        }
+        rows.add(Row.Title("Altri segnali Bluetooth", nearby.size))
         if (nearby.isEmpty()) {
             rows.add(
                 Row.Empty(

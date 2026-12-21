@@ -6,51 +6,36 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import no.nordicsemi.android.ble.BleManager
 
-/** One user-selected accessory. No service discovery or writes. */
+/** Only a user-selected, already paired device. No characteristic writes. */
 @SuppressLint("MissingPermission")
 internal class DirectSignal(private val ctx: Context, private val address: String) {
     private val main = Handler(Looper.getMainLooper())
-    private var client: BluetoothGatt? = null
+    private var client: Link? = null
     var message = ""
         private set
     val running get() = client != null
     private val expired = Runnable { close("Lettura diretta non disponibile. Resta attivo il radar.") }
-    private val poll = Runnable {
-        val link = client ?: return@Runnable
-        if (!runCatching { link.readRemoteRssi() }.getOrDefault(false)) {
-            close("Lettura del segnale non disponibile")
-        }
-    }
-    private val events = object : BluetoothGattCallback() {
-        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            main.post {
-                if (client !== g) return@post
-                if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
-                    close("Collegamento diretto non disponibile")
-                } else if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    main.removeCallbacks(poll)
-                    main.post(poll)
-                }
-            }
-        }
-        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
-            main.post {
-                if (client !== g) return@post
-                val device = ScanHub.devices[address]
-                if (device == null || !device.saved || !ScanHub.btOn()) {
-                    close()
-                    return@post
-                }
-                if (status == BluetoothGatt.GATT_SUCCESS && DeviceState.validSignal(rssi)) {
-                    device.addSample(SystemClock.elapsedRealtime(), rssi)
-                    message = "Lettura diretta · $rssi dBm"
+    private val poll = Runnable { client?.sample() }
+
+    private inner class Link : BleManager(ctx.applicationContext) {
+        override fun isRequiredServiceSupported(gatt: BluetoothGatt) = true
+        override fun onServicesInvalidated() {}
+        fun sample() {
+            if (client !== this) return
+            val device = ScanHub.devices[address]
+            if (device == null || !device.saved || !ScanHub.btOn()) { this@DirectSignal.close(); return }
+            readRssi().with { _, value ->
+                if (client === this@Link && DeviceState.validSignal(value)) {
+                    device.addSample(SystemClock.elapsedRealtime(),value)
+                    message = "Lettura diretta · $value dBm"
                     main.removeCallbacks(expired)
-                    main.postDelayed(expired, 9000L)
+                    main.postDelayed(expired,9000L)
                 }
-                main.removeCallbacks(poll)
-                main.postDelayed(poll, 1200L)
-            }
+            }.done { if (client === this@Link) main.postDelayed(poll, 1000L) }
+                .fail { _, _ -> if (client === this@Link) this@DirectSignal.close("Segnale diretto non disponibile") }
+                .enqueue()
         }
     }
     fun start() {
@@ -62,14 +47,19 @@ internal class DirectSignal(private val ctx: Context, private val address: Strin
             message = "Controlla Bluetooth e associazione"
             return
         }
-        client = runCatching { remote.connectGatt(ctx.applicationContext, false, events, BluetoothDevice.TRANSPORT_LE) }.getOrNull()
-        if (client == null) { message = "Collegamento diretto non disponibile"; return }
         message = "Cerco il segnale diretto…"
-        main.postDelayed(expired, 12000L)
+        main.postDelayed(expired, 15000L)
+        runCatching {
+            val link = Link()
+            client = link
+            link.connect(remote).timeout(12000L).retry(1, 600)
+                .done { if (client === link) main.post(poll) }
+                .fail { _, _ -> if (client === link) close("Collegamento diretto non disponibile") }
+                .enqueue()
+        }.onFailure { close("Collegamento diretto non disponibile") }
     }
     fun close(reason: String = "") {
-        main.removeCallbacks(poll)
-        main.removeCallbacks(expired)
+        main.removeCallbacksAndMessages(null)
         val old = client
         client = null
         runCatching { old?.close() }

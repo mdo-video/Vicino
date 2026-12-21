@@ -20,6 +20,25 @@ import kotlin.math.roundToInt
 /** Schermata del singolo dispositivo: radar, distanza grande che "scorre", caldo/freddo e (se c'e') la direzione UWB. */
 class DetailActivity : AppCompatActivity() {
 
+    private lateinit var chart: SignalChart
+    private lateinit var quality: TextView
+    private lateinit var calibrate: MaterialButton
+    private lateinit var place: MaterialButton
+    private var started = 0L
+    private var buzzing = false
+    private val haptics = android.os.Handler(android.os.Looper.getMainLooper())
+    private val pulse = object : Runnable {
+        override fun run() {
+            if (!buzzing) return
+            val d = ScanHub.devices[addr]
+            val meters = d?.distance
+            val recent = d != null && d.inRange && SystemClock.elapsedRealtime()-d.lastSeen < 2000L
+            if (recent && meters != null && ScanHub.scanning) {
+                radar.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                haptics.postDelayed(this, Radio.interval(meters))
+            } else haptics.postDelayed(this,400L)
+        }
+    }
     private lateinit var direct: DirectSignal
     private lateinit var directButton: MaterialButton
     private lateinit var signalInfo: TextView
@@ -186,6 +205,16 @@ class DetailActivity : AppCompatActivity() {
         }
         signalInfo = body("", col.onVariant)
         search.addView(signalInfo)
+        search.addView(com.google.android.material.materialswitch.MaterialSwitch(this).apply {
+            text = "Vibra quando mi avvicino"
+            setTextColor(col.onSurface)
+            isChecked = buzzing
+            setOnCheckedChangeListener { _, checked ->
+                buzzing = checked
+                haptics.removeCallbacks(pulse)
+                if (checked) haptics.post(pulse)
+            }
+        })
         directButton = MaterialButton(this).apply {
             isAllCaps = false
             cornerRadius = dp(24)
@@ -228,10 +257,22 @@ class DetailActivity : AppCompatActivity() {
         }
         sigRow.addView(signal)
         sig.addView(sigRow)
+        quality = body("",col.primary)
+        sig.addView(quality)
+        chart = SignalChart(this)
+        sig.addView(chart, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(82)))
+        sig.addView(body("Ultimi 30 s  ·  Più in alto = segnale più forte",col.onVariant))
+        calibrate = MaterialButton(this,null,MR.attr.materialButtonOutlinedStyle).apply {
+            isAllCaps = false
+            cornerRadius = dp(24)
+            setOnClickListener {
+                if (started == 0L) calibrationDialog() else started = 0L
+                update()
+            }
+        }
+        sig.addView(calibrate)
         sig.addView(body(
-            "La distanza è una stima dal segnale radio: muri, corpo e interferenze la fanno variare " +
-                "anche di qualche metro. Cammina verso il dispositivo e guarda il numero scendere: " +
-                "il colore passa dal freddo al caldo.",
+            "La distanza è indicativa. Ostacoli e interferenze possono alterare anche un segnale stabile.",
             col.onVariant
         ).apply { setPadding(0, dp(8), 0, 0) })
         val sigCard = card(sig)
@@ -275,6 +316,17 @@ class DetailActivity : AppCompatActivity() {
         bat.addView(retry)
         val batCard = card(bat)
         root.addView(batCard)
+        place = MaterialButton(this,null,MR.attr.materialButtonOutlinedStyle).apply {
+            isAllCaps = false
+            cornerRadius = dp(24)
+            setOnClickListener {
+                val p = LastPlace.get(this@DetailActivity,addr) ?: return@setOnClickListener
+                val point = p.getDouble("lat").toString()+","+p.getDouble("lon")
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("geo:$point?q=$point"))
+                runCatching { startActivity(intent) }.onFailure { toast("Nessuna app mappe disponibile") }
+            }
+        }
+        root.addView(place)
         root.addView(findHubButton())
 
         // ---------- UWB ----------
@@ -409,6 +461,8 @@ class DetailActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        haptics.removeCallbacks(pulse)
+        if (buzzing) haptics.post(pulse)
         ScanHub.attach(addr)
         ScanHub.enable(true)
         ScanHub.addListener(listener)
@@ -416,6 +470,8 @@ class DetailActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        haptics.removeCallbacks(pulse)
+        started = 0L
         if (::direct.isInitialized) direct.close()
         ScanHub.removeListener(listener)
         ScanHub.detach(addr)
@@ -445,6 +501,50 @@ class DetailActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun toast(msg: String) = android.widget.Toast.makeText(this,msg,android.widget.Toast.LENGTH_LONG).show()
+
+    private fun calibrationDialog() {
+        val d = ScanHub.devices[addr] ?: return
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("Calibra la distanza")
+            .setMessage("Metti il dispositivo a un metro dal telefono, senza ostacoli. Tienili fermi per 6 secondi. Salverò la misura solo se il segnale è stabile.")
+            .setNegativeButton("Annulla", null)
+            .setNeutralButton("Ripristina") { _,_ ->
+                getSharedPreferences("radio",0).edit().remove(addr).apply()
+                d.calibration = null
+                toast("Calibrazione rimossa")
+            }
+            .setPositiveButton("Inizia") { _,_ -> started = SystemClock.elapsedRealtime(); update() }
+            .show()
+    }
+
+    private fun toolsFor(d: Dev?) {
+        val now = SystemClock.elapsedRealtime()
+        chart.update(now,d?.lastSeen ?: 0L,d?.smooth)
+        quality.text = d?.quality(now) ?: "Nessuna misura"
+        calibrate.visibility = if (d?.saved == true) View.VISIBLE else View.GONE
+        place.visibility = View.GONE
+        if (d == null || !d.saved) { started = 0L; return }
+        if (started > 0 && now-started >= 6000L) {
+            val level = d.calibratedLevel(started,now)
+            started = 0L
+            if (level != null) {
+                getSharedPreferences("radio",0).edit().putInt(addr,level).apply()
+                d.calibration = level
+                toast("Calibrazione salvata a un metro")
+            } else toast("Poche letture o segnale instabile. Riprova a un metro.")
+        }
+        calibrate.text = when {
+            started > 0 -> "Annulla · ${6-(now-started)/1000} s"
+            d.calibration != null -> "Calibrato · Ricalibra"
+            else -> "Calibra a 1 metro"
+        }
+        val p = LastPlace.get(this,addr) ?: return
+        val time = java.text.SimpleDateFormat("dd MMM · HH:mm",java.util.Locale.ITALY).format(java.util.Date(p.getLong("time")))
+        place.text = "Apri in Maps · $time\nTelefono al rilevamento · ±${p.getInt("accuracy")} m"
+        place.visibility = View.VISIBLE
+    }
+
     private fun updateBattery(d: Dev?) {
         val b = d?.battery
         retry.visibility = if (d?.probeable == true && ScanHub.btOn()) View.VISIBLE else View.GONE
@@ -459,7 +559,7 @@ class DetailActivity : AppCompatActivity() {
             d == null -> "Segnale non più disponibile"
             d.batteryState == 1 -> "Verifica in corso"
             d.batteryState == 3 -> d.batteryIssue + ". Per i tag controlla anche Find Hub."
-            b != null -> ""
+            b != null -> "Stato stimato · ${Radio.battery(b)}"
             d.hub -> "Il livello mostrato da Google può essere disponibile solo in Find Hub."
             d.probeable -> "Verifica il servizio batteria Bluetooth LE."
             else -> "Livello non comunicato ad Android"
@@ -539,7 +639,7 @@ class DetailActivity : AppCompatActivity() {
 
             val b = bucket(dist)
             label.text = bucketLabels[b]
-            if (lastBucket != -1 && b != lastBucket) {
+            if (!buzzing && lastBucket != -1 && b != lastBucket) {
                 window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             }
             lastBucket = b
@@ -567,6 +667,7 @@ class DetailActivity : AppCompatActivity() {
                 }
             )
         }
+        toolsFor(d)
         updateBattery(d)
     }
 }

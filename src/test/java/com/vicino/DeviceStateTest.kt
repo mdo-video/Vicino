@@ -119,4 +119,27 @@ class DeviceStateTest {
         repeat(5) { t.record("two", 16500L+it*700L,-80) }
         assertNull(t.best())
     }
+    @Test fun radarIgnoresSpikesAndRejectsBadCalibration() {
+        assertEquals(-60f,Radio.estimate(listOf(-125,-60,-60,-60,-22)),0f)
+        val readings = (0..5).map { longArrayOf(1000L+1000L*it,-62L) }
+        assertEquals(-62,Radio.calibration(readings,1000L,6000L))
+        assertNull(Radio.calibration(readings,1000L,10000L))
+        assertNull(Radio.calibration(readings,4000L,6000L))
+        assertFalse(Radio.stable(listOf(-90,-87,-65,-55,-50)))
+        assertTrue(Radio.interval(0.5f)<Radio.interval(5f))
+        val d = Dev("paired")
+        d.calibration = -68
+        d.addSample(1500L,-68)
+        d.update(1500L)
+        assertEquals(1f,d.distance!!,0.001f)
+    }
+    @Test fun locationAndBatteryBounds() {
+        assertFalse(Radio.freshFix(16000L,5f))
+        assertFalse(Radio.freshFix(0L,101f))
+        assertTrue(Radio.freshFix(1200L,10f))
+        assertEquals("Non disponibile",Radio.battery(null))
+        assertEquals("Critica",Radio.battery(0))
+        assertEquals("Bassa",Radio.battery(20))
+        assertEquals("Buona",Radio.battery(21))
+    }
 }
