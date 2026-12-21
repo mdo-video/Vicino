@@ -129,6 +129,7 @@ class Dev(val address: String) {
  */
 @SuppressLint("MissingPermission")
 object ScanHub {
+    internal var trial: TrackerTrial? = null
 
     private var connections: Connections? = null
     private const val RETRY_BATTERY_MS = 60000L
@@ -582,6 +583,7 @@ object ScanHub {
         handler.removeCallbacks(discoveryRestart)
         leScanner = null
         scanning = false
+        trial = null
         sessionLabels.clear()
         devices.values.forEach { it.sessionName = null; it.resetSignal() }
     }
@@ -593,7 +595,7 @@ object ScanHub {
         try {
             val ad = adapter()
             val bleAt = focused?.let { devices[it]?.lastBle } ?: 0L
-            if (bleAt > 0 && SystemClock.elapsedRealtime() - bleAt < Dev.LOST_MS) {
+            if (trial != null || (bleAt > 0 && SystemClock.elapsedRealtime() - bleAt < Dev.LOST_MS)) {
                 // Keep BLE listening without starting another classic inquiry.
                 handler.removeCallbacks(discoveryRestart)
                 handler.postDelayed(discoveryRestart, 1500L)
@@ -631,6 +633,7 @@ object ScanHub {
                 d.name = friendly(result.device, record?.deviceName, d.name)
                 d.nameCheckedAt = now
             }
+            if (!d.saved && !d.connected) trial?.record(d.address, result.timestampNanos / 1000000L, result.rssi)
             d.hub = true
             d.sessionName = sessionLabels[d.address]
         }

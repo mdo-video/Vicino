@@ -62,5 +62,5 @@ jobs:
           gh release create "v1.${{ github.run_number }}" Vicino.apk \
             --target "${{ github.sha }}" \
             --title "Vicino 1.${{ github.run_number }}" \
-            --notes "Radar continuo tra elenco e scheda, ultima stima datata nelle pause e verifica diretta della batteria su richiesta." \
+            --notes "Identifica tracker con una prova guidata di 21 secondi e assegna un nome temporaneo al segnale scelto." \
             --latest

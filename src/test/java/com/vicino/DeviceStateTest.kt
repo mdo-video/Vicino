@@ -91,4 +91,32 @@ class DeviceStateTest {
         d.update(4000L)
         assertEquals(reading, d.distance!!, 0f)
     }
+    private fun TrackerTrial.feed(id: String, vararg levels: Int) {
+        levels.forEachIndexed { index, level ->
+            repeat(5) { record(id, index * TrackerTrial.STEP + 2200L + it*800L, level) }
+        }
+    }
+    @Test fun movementWinsOverStrongStationaryTag() {
+        val t = TrackerTrial(0)
+        t.feed("stationary",-32,-30,-33)
+        t.feed("chosen",-76,-46,-72)
+        assertEquals(TrackerTrial.Match("chosen",26),t.best())
+        t.feed("similar",-73,-45,-69)
+        assertNull(t.best())
+    }
+    @Test fun rejectUnconfirmedMovement() {
+        val t = TrackerTrial(0)
+        t.feed("weak",-64,-58,-65)
+        t.feed("missing",-80,-44)
+        t.feed("noReturn",-80,-44,-46)
+        repeat(30) { t.record("missing", 16500L, -80) }
+        t.feed("bad",-70,127,-70)
+        assertNull(t.best())
+    }
+    @Test fun differentAddressesNeverCombine() {
+        val t = TrackerTrial(0)
+        t.feed("one",-80,-42)
+        repeat(5) { t.record("two", 16500L+it*700L,-80) }
+        assertNull(t.best())
+    }
 }

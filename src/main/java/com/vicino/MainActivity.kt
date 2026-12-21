@@ -73,6 +73,7 @@ object RowDiff : DiffUtil.ItemCallback<Row>() {
 }
 
 interface RowHost {
+    fun identifyTracker()
     fun onCheck()
     fun onMain()
     fun onFilter(hideUnnamed: Boolean)
@@ -86,6 +87,7 @@ class HeroVH(
     val radar: RadarView,
     val button: MaterialButton,
     val check: MaterialButton,
+    val identify: MaterialButton,
     val summary: TextView,
     val filter: MaterialSwitch
 ) : RecyclerView.ViewHolder(root) {
@@ -237,6 +239,13 @@ class DeviceAdapter(
             setTextColor(col.onVariant)
             setPadding(ctx.dp(6),0,ctx.dp(6),ctx.dp(6))
         }
+        val identify = MaterialButton(ctx, null, MR.attr.materialButtonOutlinedStyle).apply {
+            isAllCaps = false
+            cornerRadius = ctx.dp(24)
+            text = "Identifica tracker"
+            setOnClickListener { host.identifyTracker() }
+        }
+        inner.addView(identify)
         inner.addView(check)
         inner.addView(summary)
         inner.addView(ctx.findHubButton())
@@ -252,7 +261,7 @@ class DeviceAdapter(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
-        val h = HeroVH(root, card, pill, radar, button, check, summary, filter)
+        val h = HeroVH(root, card, pill, radar, button, check, identify, summary, filter)
         button.setOnClickListener { host.onMain() }
         filter.setOnCheckedChangeListener { _, on ->
             if (!h.suppress) host.onFilter(on)
@@ -342,6 +351,7 @@ class DeviceAdapter(
         }
         h.check.text = if (r.checking) "Interrompi verifica" else "Verifica segnale e batterie"
         h.check.visibility = if (r.scanning || r.checking) View.VISIBLE else View.GONE
+        h.identify.visibility = if (r.scanning && !r.checking) View.VISIBLE else View.GONE
         h.summary.text = r.report
         h.summary.visibility = if (r.report.isEmpty()) View.GONE else View.VISIBLE
         h.pill.text = pillText
@@ -473,7 +483,11 @@ class MainActivity : AppCompatActivity(), RowHost {
         rebuild()
     }
 
+    private val trackerGuide by lazy { TrackerGuide(this) }
+    override fun identifyTracker() = trackerGuide.open()
+
     override fun onStop() {
+        trackerGuide.close()
         ScanHub.removeListener(listener)
         ScanHub.detach()
         super.onStop()
@@ -580,7 +594,7 @@ class MainActivity : AppCompatActivity(), RowHost {
 
         if (unidentified.isNotEmpty()) {
             rows.add(Row.Title("Segnali Find Hub", unidentified.size))
-            rows.add(Row.Empty("unassigned","Identità non confermata. Tocca un segnale per dargli un nome temporaneo. Un segnale può appartenere a un altro utente."))
+            rows.add(Row.Empty("unassigned","Usa «Identifica tracker» per confrontare i segnali. Possono appartenere ad altri utenti."))
             rows.addAll(toItems(unidentified))
         }
         rows.add(Row.Title("Associati al telefono", saved.size))
