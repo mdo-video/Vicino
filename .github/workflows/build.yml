@@ -31,6 +31,11 @@ jobs:
           if [ ! -f settings.gradle.kts ]; then cd "$(dirname "$(find . -name settings.gradle.kts | head -n1)")"; fi
           echo "PROJ=$(pwd)" >> "$GITHUB_ENV"
 
+      - name: Apply Vicino Bluetooth sources and regression tests
+        run: |
+          cp -R src/. "$PROJ/app/src/"
+          echo >> "$PROJ/app/build.gradle.kts"
+          echo 'dependencies { testImplementation("junit:junit:4.13.2") }' >> "$PROJ/app/build.gradle.kts"
       - name: Apply canonical Fluid design
         run: |
           set -euo pipefail
@@ -39,7 +44,7 @@ jobs:
           python3 tools/apply_fluid.py "$PROJ"
       - name: Compila APK
         working-directory: ${{ env.PROJ }}
-        run: gradle assembleRelease --no-daemon
+        run: gradle testReleaseUnitTest assembleRelease --no-daemon
 
       - name: Prepara file
         run: cp "${{ env.PROJ }}/app/build/outputs/apk/release/app-release.apk" Vicino.apk
@@ -57,5 +62,5 @@ jobs:
           gh release create "v1.${{ github.run_number }}" Vicino.apk \
             --target "${{ github.sha }}" \
             --title "Vicino 1.${{ github.run_number }}" \
-            --notes "Installa Vicino.apk sopra la versione esistente (non serve disinstallare)." \
+            --notes "Nomi Bluetooth salvati, dispositivi connessi separati dalla stima di distanza e accesso a Find Hub." \
             --latest
