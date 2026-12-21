@@ -4,6 +4,12 @@ internal object DeviceState {
     fun label(alias: String?, system: String?, broadcast: String?, previous: String?): String? =
         listOfNotNull(alias, system, broadcast, previous).map { it.trim() }.firstOrNull { it.isNotEmpty() }
 
+    fun visibleName(saved: Boolean, hub: Boolean, nickname: String?, session: String?, radio: String?): String? =
+        label(if (saved) nickname else if (hub) session else null, radio, null, null)
+
+    fun hubTitle(name: String?, address: String): String =
+        "${name?.takeIf { it.isNotBlank() } ?: "Segnale Find Hub"} · ${address.takeLast(5)}"
+
     fun status(connected: Boolean, distance: String?, scanning: Boolean): String = when {
         connected && distance != null -> "Connesso · $distance"
         connected -> "Connesso · distanza non disponibile"

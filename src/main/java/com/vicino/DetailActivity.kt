@@ -356,6 +356,46 @@ class DetailActivity : AppCompatActivity() {
 
     private fun editName() {
         val d = ScanHub.devices[addr] ?: return
+        if (d.hub && !d.saved) {
+            val input = android.widget.AutoCompleteTextView(this).apply {
+                setSingleLine()
+                hint = "Nome del tuo accessorio"
+                setText(d.sessionName.orEmpty(), false)
+                filters = arrayOf(android.text.InputFilter.LengthFilter(48))
+                threshold = 1
+            }
+            val names = ScanHub.devices.values.filter { it.saved && !it.inRange && !it.connected }
+                .mapNotNull { it.displayName }.distinct().sorted()
+            val body = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(22),dp(10),dp(22),0)
+                addView(input)
+            }
+            if (names.isNotEmpty()) {
+                input.setAdapter(android.widget.ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, names))
+                body.addView(MaterialButton(this, null, MR.attr.materialButtonOutlinedStyle).apply {
+                    text = "Scegli dai nomi salvati"
+                    isAllCaps = false
+                    setOnClickListener {
+                        input.requestFocus()
+                        input.setText("",false)
+                        input.showDropDown()
+                    }
+                })
+            }
+            fun applyLabel(label: String) {
+                if (!ScanHub.labelSignal(addr,label)) android.widget.Toast.makeText(this,"Segnale cambiato. Riapri la scheda.",android.widget.Toast.LENGTH_SHORT).show()
+            }
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("Nome temporaneo · ${addr.takeLast(5)}")
+                .setMessage("Usalo solo se hai riconosciuto il tuo tag. Vale per questo indirizzo fino alla fine della scansione. Non modifica Find Hub.")
+                .setView(body)
+                .setNegativeButton("Annulla", null)
+                .setNeutralButton("Rimuovi") { _, _ -> applyLabel("") }
+                .setPositiveButton("Applica") { _, _ -> applyLabel(input.text.toString()) }
+                .show()
+            return
+        }
         val field = android.widget.EditText(this).apply {
             setSingleLine()
             hint = d.name ?: "Nome dispositivo"
@@ -437,7 +477,7 @@ class DetailActivity : AppCompatActivity() {
     private fun update() {
         if (!::numSpring.isInitialized) return
         val d = ScanHub.devices[addr]
-        val nm = if (d?.hub == true && !d.saved) "Segnale Find Hub" else d?.displayName
+        val nm = if (d?.hub == true && !d.saved) DeviceState.hubTitle(d.displayName,addr) else d?.displayName
         titleView.text = if (!nm.isNullOrBlank()) nm else "Dispositivo ${addr.takeLast(5)}"
         val state = when {
             d?.hub == true && !d.saved -> "Identità non confermata"
@@ -451,13 +491,15 @@ class DetailActivity : AppCompatActivity() {
         if (!canSearch && direct.running) direct.close()
         directButton.visibility = if (canSearch) View.VISIBLE else View.GONE
         directButton.text = if (direct.running) "Ferma ricerca diretta" else "Cerca segnale diretto"
-        rename.visibility = if (d?.saved == true) View.VISIBLE else View.GONE
+        val temporary = d?.hub == true && !d.saved
+        rename.visibility = if (d?.saved == true || temporary) View.VISIBLE else View.GONE
+        rename.text = if (temporary) "Nome temporaneo" else "Personalizza nome"
         val seen = d?.lastSignal ?: 0L
         val last = if (seen > 0) "Ultimo segnale " + DeviceState.age(SystemClock.elapsedRealtime() - seen)
             else "Nessuna misura in questa sessione"
         val hint = when {
             direct.message.isNotEmpty() -> direct.message
-            d?.hub == true && !d.saved -> "Segnale anonimo. Per sapere di quale accessorio si tratta, usa Find Hub."
+            d?.hub == true && !d.saved -> "Nome e distanza non confermano l’identità. Verifica il tuo tag in Find Hub."
             d?.inRange == true -> "Distanza indicativa. Segui le variazioni del segnale."
             canSearch -> "La ricerca diretta prova a leggere il segnale Bluetooth LE di questo accessorio."
             d?.connected == true -> "La connessione da sola non indica la distanza."

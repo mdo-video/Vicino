@@ -50,4 +50,12 @@ class DeviceStateTest {
         assertNull(DeviceState.battery(null))
         assertNull(DeviceState.battery(byteArrayOf(15,35)))
     }
+    @Test fun trackerNamePriority() {
+        assertEquals("Nome Android", DeviceState.visibleName(false,true,"Old",null,"Nome Android"))
+        assertEquals("Provvisorio", DeviceState.visibleName(false,true,"Old","Provvisorio","Radio"))
+        assertEquals("Salvato", DeviceState.visibleName(true,true,"Salvato","Provvisorio","Radio"))
+        assertNull(DeviceState.visibleName(false,true,"Old",null,null))
+        assertEquals("Segnale Find Hub · 22:33",DeviceState.hubTitle(null,"00:11:22:33"))
+        assertEquals("Borsa · 00:01",DeviceState.hubTitle("Borsa","00:11:00:01"))
+    }
 }

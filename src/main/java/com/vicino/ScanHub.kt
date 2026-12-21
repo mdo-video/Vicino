@@ -30,7 +30,9 @@ import java.util.UUID
 class Dev(val address: String) {
     var name: String? = null
     var nickname: String? = null
-    val displayName get() = if (saved) nickname ?: name else name
+    var sessionName: String? = null
+    var nameCheckedAt = 0L
+    val displayName get() = DeviceState.visibleName(saved, hub, nickname, sessionName, name)
     var category = "Bluetooth"
     var lowEnergy = false
     var hub = false
@@ -281,6 +283,18 @@ object ScanHub {
             else -> if (d.lowEnergy) "Bluetooth LE" else "Bluetooth"
         }
         d.category = DeviceState.category(runCatching { b.name }.getOrNull(), DeviceState.category(d.name, fallback))
+    }
+
+    // Never persist an alias for an unconfirmed address or transfer it across rotations.
+    private val sessionLabels = mutableMapOf<String,String>()
+    fun labelSignal(address: String, value: String): Boolean {
+        if (!scanning) return false
+        val name = value.trim().take(48)
+        if (devices[address]?.saved == true) return false
+        if (name.isEmpty()) sessionLabels.remove(address) else sessionLabels[address] = name
+        devices[address]?.sessionName = sessionLabels[address]
+        notifyListeners()
+        return true
     }
 
     fun rename(address: String, value: String) {
@@ -544,7 +558,8 @@ object ScanHub {
         handler.removeCallbacks(discoveryRestart)
         leScanner = null
         scanning = false
-        devices.values.forEach { it.resetSignal() }
+        sessionLabels.clear()
+        devices.values.forEach { it.sessionName = null; it.resetSignal() }
     }
 
     private val discoveryRestart = Runnable { if (scanning) beginDiscovery() }
@@ -564,6 +579,7 @@ object ScanHub {
         val d = devices.getOrPut(dev.address) { Dev(dev.address) }
         if (!d.saved) d.saved = runCatching { dev.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
         d.name = if (d.saved || d.connected) friendly(dev, advName, d.name)
+            else if (d.hub) d.name ?: advName
             else advName?.trim()?.takeIf { it.isNotEmpty() } ?: d.name ?: friendly(dev)
         if (d.category == "Bluetooth") identify(d,dev)
         if (tx != null && tx != 127 && tx in -40..20) d.refRssi = tx - 41
@@ -577,7 +593,14 @@ object ScanHub {
         val record = result.scanRecord
         onSeen(result.device, result.rssi, record?.deviceName, result.txPower)
         if (DeviceState.hubFrame(record?.getServiceData(FIND_HUB))) {
-            devices[result.device.address]?.hub = true
+            val d = devices[result.device.address] ?: return
+            val now = SystemClock.elapsedRealtime()
+            if (!d.hub || now - d.nameCheckedAt >= 5000L) {
+                d.name = friendly(result.device, record?.deviceName, d.name)
+                d.nameCheckedAt = now
+            }
+            d.hub = true
+            d.sessionName = sessionLabels[d.address]
         }
     }
 

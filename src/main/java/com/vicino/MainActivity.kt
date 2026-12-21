@@ -515,7 +515,7 @@ class MainActivity : AppCompatActivity(), RowHost {
     private fun nameOf(d: Dev): String {
         val n = d.displayName
         val suffix = d.address.takeLast(5)
-        if (d.hub && !d.saved) return "Segnale Find Hub · $suffix"
+        if (d.hub && !d.saved) return DeviceState.hubTitle(n,d.address)
         if (n.isNullOrBlank()) return "Dispositivo $suffix"
         return if (d.saved && ScanHub.devices.values.any { it !== d && it.saved && it.displayName.equals(n,true) }) "$suffix · $n" else n
     }
@@ -525,7 +525,12 @@ class MainActivity : AppCompatActivity(), RowHost {
             Row.Item(
                 address = d.address,
                 name = nameOf(d),
-                category = if (d.hub) "Find Hub" else d.category,
+                category = when {
+                    d.hub && !d.saved && d.sessionName != null -> "Nome temporaneo"
+                    d.hub && !d.saved && !d.name.isNullOrBlank() -> "Nome Bluetooth"
+                    d.hub -> "Find Hub"
+                    else -> d.category
+                },
                 battery = when {
                     d.batteryState == 1 -> "Lettura batteria…"
                     d.battery != null -> "Batteria ${d.battery}% · ${DeviceState.age(android.os.SystemClock.elapsedRealtime()-d.batteryAt)}"
@@ -575,7 +580,7 @@ class MainActivity : AppCompatActivity(), RowHost {
 
         if (unidentified.isNotEmpty()) {
             rows.add(Row.Title("Segnali Find Hub", unidentified.size))
-            rows.add(Row.Empty("unassigned","Identità non confermata. Gli indirizzi cambiano e possono appartenere anche ad accessori già in elenco o di altre persone."))
+            rows.add(Row.Empty("unassigned","Identità non confermata. Tocca un segnale per dargli un nome temporaneo. Un segnale può appartenere a un altro utente."))
             rows.addAll(toItems(unidentified))
         }
         rows.add(Row.Title("Associati al telefono", saved.size))
