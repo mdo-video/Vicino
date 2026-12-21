@@ -62,5 +62,5 @@ jobs:
           gh release create "v1.${{ github.run_number }}" Vicino.apk \
             --target "${{ github.sha }}" \
             --title "Vicino 1.${{ github.run_number }}" \
-            --notes "Identifica tracker con una prova guidata di 21 secondi e assegna un nome temporaneo al segnale scelto." \
+            --notes "La scheda Direzione UWB appare solo sui telefoni compatibili." \
             --latest

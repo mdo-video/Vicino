@@ -278,39 +278,34 @@ class DetailActivity : AppCompatActivity() {
         root.addView(findHubButton())
 
         // ---------- UWB ----------
-        val hasUwb = packageManager.hasSystemFeature("android.hardware.uwb")
-        val uwb = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(16), dp(20), dp(16))
-        }
-        val uwbRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        uwbRow.addView(TextView(this).apply {
-            setTextAppearance(MR.style.TextAppearance_Material3_TitleMedium)
-            setTextColor(col.onSurface)
-            text = "Direzione (UWB)"
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        uwbRow.addView(TextView(this).apply {
-            setTextAppearance(MR.style.TextAppearance_Material3_LabelLarge)
-            setPadding(dp(12), dp(4), dp(12), dp(4))
-            background = pillBg()
-            setTextColor(col.onPrimaryContainer)
-            text = if (hasUwb) "Disponibile" else "Non disponibile"
-        })
-        uwb.addView(uwbRow)
-        uwb.addView(body(
-            if (hasUwb) {
-                "Il tuo telefono ha il chip UWB. La freccia di direzione compare solo con dispositivi " +
-                    "UWB compatibili (tag e accessori): questo dispositivo Bluetooth non lo usa, quindi qui vedi la distanza."
-            } else {
-                "Questo telefono non ha il chip UWB, quindi non può indicare la direzione: vedi la distanza stimata dal segnale Bluetooth."
-            },
-            col.onVariant
-        ).apply { setPadding(0, dp(8), 0, 0) })
-        val uwbCard = card(uwb)
-        root.addView(uwbCard)
+        val uwbCard = if (packageManager.hasSystemFeature("android.hardware.uwb")) {
+            val uwb = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(16), dp(20), dp(16))
+            }
+            val uwbRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            uwbRow.addView(TextView(this).apply {
+                setTextAppearance(MR.style.TextAppearance_Material3_TitleMedium)
+                setTextColor(col.onSurface)
+                text = "Direzione (UWB)"
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            uwbRow.addView(TextView(this).apply {
+                setTextAppearance(MR.style.TextAppearance_Material3_LabelLarge)
+                setPadding(dp(12), dp(4), dp(12), dp(4))
+                background = pillBg()
+                setTextColor(col.onPrimaryContainer)
+                text = "Disponibile"
+            })
+            uwb.addView(uwbRow)
+            uwb.addView(body(
+                "Il telefono supporta UWB. Per questo accessorio la distanza è stimata tramite Bluetooth.",
+                col.onVariant
+            ).apply { setPadding(0, dp(8), 0, 0) })
+            card(uwb).also { root.addView(it) }
+        } else null
 
         val close = MaterialButton(
             this, null, MR.attr.materialButtonOutlinedStyle
@@ -345,8 +340,8 @@ class DetailActivity : AppCompatActivity() {
         Springs.enter(heroCard, 90, dp(48).toFloat())
         Springs.enter(sigCard, 170, dp(48).toFloat())
         Springs.enter(batCard, 205, dp(48).toFloat())
-        Springs.enter(uwbCard, 240, dp(48).toFloat())
-        Springs.enter(close, 310, dp(48).toFloat())
+        uwbCard?.let { Springs.enter(it, 240, dp(48).toFloat()) }
+        Springs.enter(close, if (uwbCard == null) 240 else 310, dp(48).toFloat())
     }
 
     override fun finish() {
